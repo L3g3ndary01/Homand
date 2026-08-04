@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Homand &mdash; OSINT Intelligence Platform</title>
+<link rel="stylesheet" href="/static/css/style.css?v=10">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%230a0e17'/><circle cx='16' cy='16' r='10' fill='none' stroke='%2322d3ee' stroke-width='2'/><circle cx='16' cy='16' r='4' fill='%2334d399'/></svg>">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-icon"></div>
+      <div>
+        <div class="brand-name">HOMAND</div>
+        <div class="brand-sub">OSINT Intelligence Platform</div>
+      </div>
+    </div>
+    <nav class="nav">
+      <button class="nav-item active" data-tab="dashboard"><span class="nav-ico">&#9632;</span>Dashboard</button>
+      <button class="nav-item" data-tab="identity"><span class="nav-ico">&#9670;</span>Identity Search</button>
+      <button class="nav-item" data-tab="tools"><span class="nav-ico">&#9998;</span>Security Tools</button>
+      <button class="nav-item" data-tab="wordlists"><span class="nav-ico">&#9776;</span>Wordlists</button>
+      <button class="nav-item" data-tab="evidence"><span class="nav-ico">&#128230;</span>Evidence</button>
+      <button class="nav-item" data-tab="settings"><span class="nav-ico">&#9881;</span>Settings</button>
+    </nav>
+    <div class="side-status">
+      <div id="aiStatus" class="status-line"><span class="dot gray"></span>AI offline</div>
+      <div id="consentStatus" class="status-line"><span class="dot red"></span>No consent</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="page-title" id="pageTitle">Dashboard</div>
+      <div class="topbar-right">
+        <span class="mono" id="connStatus">connecting&hellip;</span>
+      </div>
+    </header>
+
+    <!-- ==================== DASHBOARD ==================== -->
+    <section id="tab-dashboard" class="tab active">
+      <div class="cards" id="statCards"></div>
+      <div class="panel">
+        <h3>Live Jobs</h3>
+        <div id="liveJobs"><div class="muted">No active jobs.</div></div>
+      </div>
+      <div class="panel">
+        <h3>Recent Scans</h3>
+        <div id="recentScans"></div>
+      </div>
+    </section>
+
+    <!-- ==================== IDENTITY SEARCH ==================== -->
+    <section id="tab-identity" class="tab">
+      <div class="panel">
+        <h3>Identity Search</h3>
+        <p class="muted">Enter a name, username, email or phone number. Homand will discover candidate accounts, use Gemini AI to group them by likely owner, and build a full digital-footprint report once you confirm the target.</p>
+        <div class="query-row">
+          <select id="idMode" class="input select">
+            <option value="auto">Auto-detect</option>
+            <option value="name">Name</option>
+            <option value="username">Username</option>
+            <option value="email">Email</option>
+            <option value="phone">Phone</option>
+          </select>
+          <input id="idQuery" class="input grow" placeholder="e.g. hasan_alali, hasan@mail.com, +974..., or a full name" autocomplete="off">
+          <input id="idExtra" class="input grow small" placeholder="extra usernames (comma separated, optional)">
+          <button id="idStart" class="btn primary">Start Search</button>
+        </div>
+        <div class="query-row" style="margin-top:10px">
+          <input type="file" id="idPhoto" class="hidden-input" accept="image/*">
+          <button id="idPhotoBtn" class="btn ghost">Upload Photo</button>
+          <span id="idPhotoState" class="muted small"></span>
+          <span id="idPhotoPreview" class="photo-preview hidden"></span>
+        </div>
+        <textarea id="idHints" class="input" rows="2" style="width:100%;margin-top:10px;resize:vertical"
+          placeholder="Extra clues about the person (helps the AI confirm the identity): hobbies, city, school, university, workplace, age, languages, favourite games... e.g. python, football, qatar, 2008"></textarea>
+        <div id="idError" class="panel inner hidden" style="margin-top:12px;border-color:var(--red)">
+          <div class="row-between">
+            <span class="msg"></span>
+            <button id="idRetry" class="btn danger" onclick="startIdentity()">Try again</button>
+          </div>
+        </div>
+        <div id="identityProgress" class="job-stream hidden"></div>
+      </div>
+
+      <div id="candidatesPanel" class="hidden">
+        <div class="panel">
+          <div class="row-between">
+            <h3>Candidate Accounts</h3>
+            <div>
+              <button id="selectAll" class="btn ghost">Select all</button>
+              <button id="selectTopGroup" class="btn ghost">Select top AI group</button>
+            </div>
+          </div>
+          <div id="aiGroups"></div>
+          <div id="candidatesGrid"></div>
+          <div class="confirm-bar">
+            <button id="idConfirm" class="btn primary" disabled>Confirm Selection &amp; Deep Dive</button>
+            <span class="muted" id="confirmHint"></span>
+          </div>
+        </div>
+      </div>
+
+      <div id="deepDivePanel" class="hidden">
+        <div class="panel">
+          <h3>Deep Dive &amp; Report</h3>
+          <div id="deepProgress" class="job-stream"></div>
+          <div id="reportArea"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TOOLS ==================== -->
+    <section id="tab-tools" class="tab">
+      <div class="cards" id="toolCards"></div>
+      <div id="activeJobs" class="panel hidden" style="margin-top:14px">
+        <div class="row-between">
+          <h3>Running in background</h3>
+          <span class="muted small">Closing a tool window never stops the scan - reopen it here anytime.</span>
+        </div>
+        <div id="activeJobsList"></div>
+      </div>
+      <div class="panel" id="toolOutputPanel" style="display:none">
+        <div class="row-between">
+          <h3 id="toolOutputTitle">Tool Output</h3>
+          <div>
+            <button id="toolCancel" class="btn danger">Cancel</button>
+            <button id="toolClose" class="btn ghost">Close</button>
+          </div>
+        </div>
+        <pre id="toolOutput" class="terminal"></pre>
+      </div>
+    </section>
+
+    <!-- ==================== WORDLISTS ==================== -->
+    <section id="tab-wordlists" class="tab">
+      <div class="panel">
+        <div class="row-between">
+          <h3>Wordlists</h3>
+          <div>
+            <input type="file" id="wlUpload" class="hidden-input" accept=".txt,.lst,.dic">
+            <button id="wlUploadBtn" class="btn ghost">Upload</button>
+            <button id="wlRefresh" class="btn ghost">Refresh</button>
+          </div>
+        </div>
+        <table class="table" id="wlTable">
+          <thead><tr><th>Name</th><th>Source</th><th>Rows</th><th>Actions</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div class="panel inner">
+          <h4>Preview</h4>
+          <pre id="wlPreview" class="terminal short">Select a wordlist to preview.</pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== EVIDENCE ==================== -->
+    <section id="tab-evidence" class="tab">
+      <div id="activeScans" class="panel inner hidden" style="margin-bottom:12px">
+        <div class="row-between">
+          <b>Running scans</b>
+          <span class="muted small">Close the output window anytime - the scan keeps running. Reopen it here.</span>
+        </div>
+        <div id="activeScansList"></div>
+      </div>
+      <div class="panel">
+        <div class="row-between">
+          <h3>Evidence &amp; Reports <span class="muted small" id="evCount"></span></h3>
+          <div style="display:flex;gap:8px">
+            <button id="evDeleteAll" class="btn danger hidden">Delete all</button>
+            <button id="evRefresh" class="btn ghost">Refresh</button>
+          </div>
+        </div>
+        <table class="table" id="evTable">
+          <thead><tr><th>ID</th><th>Kind</th><th>Query / Target</th><th>Status</th><th>Accounts</th><th>Date</th><th>Actions</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ==================== SETTINGS ==================== -->
+    <section id="tab-settings" class="tab">
+      <div class="panel">
+        <h3>Settings</h3>
+        <label class="field">AI Provider
+          <select id="setProvider" class="input">
+            <option value="auto">Auto (best available, with fallback)</option>
+            <option value="gemini">Gemini (free tier)</option>
+            <option value="groq">Groq (free tier)</option>
+            <option value="openrouter">OpenRouter (free models)</option>
+            <option value="deepseek">DeepSeek</option>
+          </select>
+        </label>
+        <p class="muted small">All providers are free. "Auto" tries them in order until one works, so a quota-exhausted provider never breaks your identity search. At least one API key below is required; the AI engine falls back to a built-in summary if none respond.</p>
+        <label class="field">Gemini API Key (free at aistudio.google.com)
+          <input id="setGemini" type="password" class="input" placeholder="AIza..." autocomplete="off">
+        </label>
+        <label class="field">Gemini Model
+          <input id="setModel" class="input" value="gemini-2.5-flash" autocomplete="off">
+        </label>
+        <label class="field">Groq API Key (free at console.groq.com)
+          <input id="setGroq" type="password" class="input" placeholder="gsk_..." autocomplete="off">
+        </label>
+        <label class="field">Groq Model
+          <input id="setGroqModel" class="input" value="llama-3.3-70b-versatile" autocomplete="off">
+        </label>
+        <label class="field">OpenRouter API Key (free at openrouter.ai)
+          <input id="setOr" type="password" class="input" placeholder="sk-or-..." autocomplete="off">
+        </label>
+        <label class="field">OpenRouter Model (use ":free" suffix for free models)
+          <input id="setOrModel" class="input" value="qwen/qwen-2.5-72b-instruct:free" autocomplete="off">
+        </label>
+        <label class="field">DeepSeek API Key (deepseek.com)
+          <input id="setDs" type="password" class="input" placeholder="sk-..." autocomplete="off">
+        </label>
+        <label class="field">DeepSeek Model
+          <input id="setDsModel" class="input" value="deepseek-chat" autocomplete="off">
+        </label>
+        <label class="field">HIBP API Key (optional, for breach data)
+          <input id="setHibp" type="password" class="input" placeholder="haveibeenpwned key" autocomplete="off">
+        </label>
+        <label class="field">LinkedIn session cookie (optional, unlocks full profiles)
+          <input id="setLiCookie" type="password" class="input" placeholder="paste your li_at cookie value (keep secret)" autocomplete="off">
+        </label>
+        <p class="muted small">To get complete LinkedIn experience / education / skills: log into LinkedIn in your browser,
+        open DevTools → Application → Cookies → <code>linkedin.com</code> → copy the <code>li_at</code> value and paste it here.
+        Without it, Homand only reads public profile metadata, which LinkedIn frequently blocks.</p>
+        <label class="field">Phone default country (ISO2)
+          <input id="setCountry" class="input" maxlength="2" autocomplete="off">
+        </label>
+        <div class="row">
+          <label class="field grow">HTTP timeout (s)
+            <input id="setTimeout" type="number" class="input" min="1" max="120">
+          </label>
+          <label class="field grow">Enum threads
+            <input id="setThreads" type="number" class="input" min="1" max="60">
+          </label>
+        </div>
+        <button id="setSave" class="btn primary">Save Settings</button>
+        <div id="setStatus" class="muted"></div>
+      </div>
+      <div class="panel">
+        <h3>Authorized-Use Consent</h3>
+        <p class="muted">This tool is for cybersecurity education and authorized engagements only.
+        You may only run scans against targets you own or have explicit permission to test.
+        Unauthorized scanning of networks, systems, or individuals is illegal.</p>
+        <label class="field">Your name / organization
+          <input id="legalName" class="input" autocomplete="off">
+        </label>
+        <button id="acceptConsent" class="btn primary">I am authorized to scan my targets &mdash; Accept</button>
+        <button id="revokeConsent" class="btn danger">Revoke consent</button>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- tool modal -->
+<div id="toolModal" class="modal hidden">
+  <div class="modal-box">
+    <div class="row-between">
+      <h3 id="modalTitle">Tool</h3>
+      <button class="btn ghost" id="modalClose">&#10005;</button>
+    </div>
+    <p id="modalDesc" class="muted"></p>
+    <form id="toolForm"></form>
+  </div>
+</div>
+
+<!-- tool run window -->
+<div id="toolRunModal" class="overlay hidden">
+  <div class="modal-box run-box">
+    <div class="row-between">
+      <h3 id="runTitle">Running tool...</h3>
+      <div>
+        <button id="runEnd" class="btn danger big hidden">STOP ATTACK</button>
+        <button id="runCopy" class="btn ghost hidden">Copy</button>
+        <button id="runCancel" class="btn danger">Cancel</button>
+        <button id="runClose" class="btn ghost">Close</button>
+      </div>
+    </div>
+    <div id="runStatus" class="run-status">
+      <div class="spinner" id="runSpinner"></div>
+      <span id="runStatusText">Starting...</span>
+    </div>
+    <div id="runSudoRow" class="hidden" style="display:flex;gap:8px;margin:10px 0">
+      <input type="password" id="runSudoPw" class="input" style="flex:1"
+             placeholder="sudo password (only needed for system package installs)"
+             autocomplete="off" />
+      <button type="button" class="btn primary" id="runSudoInstall">Install</button>
+    </div>
+    <pre id="runOutput" class="terminal"></pre>
+  </div>
+</div>
+
+<!-- visual login-form picker -->
+<div id="pickerModal" class="overlay hidden">
+  <div class="modal-box picker-box">
+    <div class="row-between">
+      <h3>Visual HTTP Login-Form Picker</h3>
+      <button class="btn ghost" id="pickerClose">&#10005;</button>
+    </div>
+    <p class="muted" style="margin:4px 0 10px">
+      Load the login page, then use the floating panel inside the preview to click the
+      <b>username</b> field, <b>password</b> field, <b>login button</b> and the
+      <b>failure message</b> text. It generates the Hydra <code>http-post-form</code> string for you.
+    </p>
+    <div class="row-between" style="gap:8px;margin-bottom:10px">
+      <input id="pickerUrl" class="input grow" placeholder="https://target.com/login.php">
+      <button id="pickerLoad" class="btn primary">Load page</button>
+    </div>
+    <div id="pickerStatus" class="muted small" style="margin-bottom:8px">Enter the login page URL.</div>
+    <iframe id="pickerFrame" class="picker-frame" sandbox="allow-scripts allow-forms allow-same-origin allow-popups"></iframe>
+    <div class="row-between" style="margin-top:10px;gap:8px">
+      <span class="muted small">Tip: single user or username wordlist + password wordlist is all you still need.</span>
+      <div style="display:flex;gap:8px">
+        <button id="pickerCancel" class="btn ghost">Close</button>
+        <button id="pickerUse" class="btn primary hidden">Use in Hydra form</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- consent gate -->
+<div id="consentGate" class="overlay hidden">
+  <div class="modal-box">
+    <h3>Authorized Use Required</h3>
+    <p>Homand is an OSINT and security testing platform for <b>cybersecurity education and authorized engagements only</b>.
+    Before you can run any scan, you must confirm that:</p>
+    <ul class="legal">
+      <li>You only target systems, accounts, or people you own, or that you have <b>explicit written permission</b> to test.</li>
+      <li>You will not use this tool for doxing, harassment, or unauthorized surveillance.</li>
+      <li>You accept full responsibility for how you use the results.</li>
+    </ul>
+    <label class="field">Your name / organization
+      <input id="gateName" class="input" autocomplete="off">
+    </label>
+    <button id="gateAccept" class="btn primary">I confirm I am authorized</button>
+  </div>
+</div>
+
+<script src="/static/js/app.js?v=10"></script>
+</body>
+</html>

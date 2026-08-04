@@ -1,0 +1,21 @@
+__pycache__/
+*.pyc
+data/homand.db
+data/traceid.db
+data/wordlists/
+data/reports/
+data/evidence/
+data/sqlmap_out/
+data/uploads/
+config.json
+.env
+.venv/
+
+# runtime / machine-specific
+hydra.restore
+*.restore
+bin/
+
+# OS junk
+.DS_Store
+*.swp
