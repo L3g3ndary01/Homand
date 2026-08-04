@@ -4,8 +4,6 @@
 > identity confirmation** and **professional security-testing tools** — designed for
 > cybersecurity education, CTFs and **authorized engagements only**.
 
-`traceid` was the internal codename; the project is now published as **HOMAND**.
-
 ---
 
 ## Why HOMAND?
