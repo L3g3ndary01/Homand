@@ -269,6 +269,15 @@ def _parse_hydra_out(path):
     return found
 
 
+def _text_sim(a, b):
+    """Rough HTML text similarity (0..1) ignoring whitespace/case."""
+    wa = set(re.findall(r"[a-z0-9]{4,}", (a or "").lower() or " "))
+    wb = set(re.findall(r"[a-z0-9]{4,}", (b or "").lower() or " "))
+    if not wa and not wb:
+        return 1.0
+    return len(wa & wb) / max(1, len(wa | wb))
+
+
 def _verify_creds(url, form, user, password):
     """Re-test a hydra-found (user, password) against the real login endpoint.
 
@@ -316,6 +325,7 @@ def _verify_creds(url, form, user, password):
 
     try:
         bad_st, bad_path, bad_text = attempt("__homand_bad_user__", "__homand_bad_pw__")
+        bad_st2, bad_path2, bad_text2 = attempt("__homand_bad_user2__", "__homand_bad_pw2__")
     except Exception as e:  # noqa
         return None, f"could not establish a failed-login baseline: {e}"
     try:
@@ -328,16 +338,19 @@ def _verify_creds(url, form, user, password):
             return False, f"response still shows the failure marker '{m}'"
     if path != bad_path:
         return True, f"redirects to '{path}' (a failed login redirects to '{bad_path}')"
-    if st != bad_st:
-        return True, f"HTTP {bad_st} on failed login vs HTTP {st} for this pair"
-    if text == bad_text:
-        return False, ("server returned the exact same page as for a wrong password - "
-                       "the login looks client-side only (no server-side check)")
+    if st != bad_st and st != bad_st2:
+        return True, f"HTTP {bad_st}/{bad_st2} on failed login vs HTTP {st} for this pair"
     if any(w in text.lower() for w in ("welcome", "success", "dashboard", "logged in",
                                        "logout", "profile", "signed in")):
         return True, "response contains a success indicator"
-    return False, ("response differs from a failed login but shows no clear success "
-                   "signal - treating as unverified")
+    # Only reject when the server answered (essentially) the failed-login page.
+    # Two independent bad baselines capture per-request noise (CSRF tokens,
+    # timestamps), so a real login differs from both and is confirmed.
+    baselines = [b for b in (bad_text, bad_text2) if b]
+    if baselines and all(_text_sim(text, b) >= 0.95 for b in baselines):
+        return False, ("the server answered the same page as for a wrong password - "
+                       "the login looks client-side only (no server-side check)")
+    return True, "the response differs from a failed login (confirmed)"
 
 
 def _report_found(jid, tasks, out_path, service, form, url):
