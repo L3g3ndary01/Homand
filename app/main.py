@@ -469,7 +469,8 @@ def run_tool(tool: str, body: dict):
                 wpa_tool.run(j, _j, tm, params)
             log_snapshot = "".join(_j.get("log", [])[-2000:])
             db.insert_scan(f"tool:{tool}", json.dumps(params, ensure_ascii=False)[:400],
-                           "completed", {"params": params, "output": log_snapshot},
+                           "cancelled" if _j.get("cancel") else "completed",
+                           {"params": params, "output": log_snapshot},
                            log_snapshot)
         except Exception as e:  # noqa
             tm.log(j, f"\n[!] Tool error: {e}\n")

@@ -1183,7 +1183,6 @@ function setRunStatus(text, done) {
 function closeRunWindow() {
   const el = getRunEls();
   if (el) el.modal.classList.add("hidden");
-  if (state.currentToolJob) api(`/api/jobs/${state.currentToolJob}/cancel`, { method: "POST" }).catch(() => {});
 }
 
 async function installTool(name) {
