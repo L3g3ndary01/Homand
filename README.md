@@ -105,14 +105,8 @@ source .venv/bin/activate
 python3 -m pip install -r requirements.txt
 ```
 
-### 1b. Optional extras
-
-The core app runs without these — every module falls back gracefully — but they unlock
-local face detection, image handling, `bcrypt` hash cracking and Tor proxy support:
-
-```bash
-python3 -m pip install -r requirements-opt.txt
-```
+The optional extras (OpenCV, Pillow, bcrypt, pysocks) are included in that single file;
+every module falls back gracefully if you choose not to install them.
 
 ### 2. Optional system tools
 
