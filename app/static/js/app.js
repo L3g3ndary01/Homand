@@ -1158,12 +1158,18 @@ function armStopButton(armed) {
 
 function setRunStatus(text, done) {
   const el = getRunEls();
-  if (done) armStopButton(false);
+  if (done) {
+    armStopButton(false);
+    const c = $("#runCancel");
+    if (c) { c.disabled = false; c.textContent = "Cancel"; }
+    const e = $("#runEnd");
+    if (e) e.textContent = "STOP ATTACK";
+  }
   if (el.statusText) {
     el.statusText.textContent = text;
     if (done) {
       el.spinner.classList.add("done");
-      el.cancel.classList.add("hidden");
+      el.cancel.classList.remove("hidden");
       el.copy.classList.remove("hidden");
     }
   } else if (done && el.out && text) {
@@ -1177,6 +1183,7 @@ function setRunStatus(text, done) {
 function closeRunWindow() {
   const el = getRunEls();
   if (el) el.modal.classList.add("hidden");
+  if (state.currentToolJob) api(`/api/jobs/${state.currentToolJob}/cancel`, { method: "POST" }).catch(() => {});
 }
 
 async function installTool(name) {
@@ -1636,7 +1643,23 @@ async function runTool(name, params) {
 }
 
 function cancelTool() {
-  if (state.currentToolJob) api(`/api/jobs/${state.currentToolJob}/cancel`, { method: "POST" }).catch(() => {});
+  const jid = state.currentToolJob;
+  const el = getRunEls();
+  if (!jid) {
+    if (el.out) addLine(el.out, "[!] Nothing is running to stop.", "log-line");
+    return;
+  }
+  const endBtn = $("#runEnd");
+  const useEnd = endBtn && !endBtn.classList.contains("hidden");
+  const btn = useEnd ? endBtn : (el.cancel || $("#runCancel"));
+  if (btn) { btn.disabled = true; btn.textContent = "Stopping..."; }
+  if (el.statusText) el.statusText.textContent = "Stopping...";
+  if (el.out) addLine(el.out, "\n[!] Stopping the tool now...\n", "log-line");
+  api(`/api/jobs/${jid}/cancel`, { method: "POST" })
+    .catch(() => {
+      if (btn) { btn.disabled = false; btn.textContent = useEnd ? "STOP ATTACK" : "Cancel"; }
+      if (el.statusText) el.statusText.textContent = "Failed to stop - retrying...";
+    });
 }
 
 /* ---------------- active jobs (background tool runs) ---------------- */

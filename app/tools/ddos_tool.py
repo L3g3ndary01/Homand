@@ -903,6 +903,9 @@ def run(jid, job, tasks, params):
     term_threads = []
     progress = {"active": 0, "total": len(terminals)}
     for t in terminals:
+        if job.get("cancel"):
+            tasks.log(jid, "[!] Cancelled - not launching remaining terminals.\n")
+            break
         th = threading.Thread(target=start_engines, args=(t, progress), daemon=True)
         th.start()
         term_threads.append(th)
