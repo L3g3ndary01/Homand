@@ -60,7 +60,7 @@ HOMAND solves that with **one dashboard**:
 - **Crunch** — charset × length-range wordlist generator (pure Python, progress + cap).
 - **SearchSploit** — search the local Exploit-DB for known exploits.
 - **Reverse Shell Generator** — one-liner payloads (bash, python, php, nc, powershell).
-- **DoS/DDoS Simulator** — educational attack simulator (HTTP flood, Slowloris,
+- **DoS/DDoS** — educational denial-of-service tool (HTTP flood, Slowloris,
   TCP/UDP/SYN/ICMP, mixed, up to 64 terminals) with latency + downtime monitor.
 
 > All tools run as independent background **jobs** — you can run several at once and
