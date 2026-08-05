@@ -218,24 +218,45 @@ async function pollJob(jid, onEvent, onClose) {
 }
 
 function connectStream(jid, onEvent, onClose) {
-  let settled = false;
-  const fallback = () => {
-    if (!settled) { settled = true; pollJob(jid, onEvent, onClose); }
+  const cursor = { log: 0, steps: 0, events: 0, status: null };
+  let lastEventAt = Date.now();
+  let lastHeartbeatAt = Date.now();
+  let done = false;
+  const terminal = (s) => s === "completed" || s === "failed" || s === "cancelled";
+  const emit = (ev) => { lastEventAt = Date.now(); onEvent(ev); };
+
+  const pump = async () => {
+    if (done) return;
+    try {
+      const j = await fetch(`/api/jobs/${jid}`).then((r) => r.json());
+      const steps = j.steps || [], log = j.log || [], evs = j.events || [];
+      for (; cursor.steps < steps.length;) emit({ type: "step", text: steps[cursor.steps++] });
+      for (; cursor.log < log.length;) emit({ type: "log", text: log[cursor.log++] });
+      for (; cursor.events < evs.length;) {
+        const ev = evs[cursor.events++];
+        if (ev.type !== "step" && ev.type !== "log" && ev.type !== "status") emit(ev);
+      }
+      if (j.status && j.status !== cursor.status) { cursor.status = j.status; emit({ type: "status", status: j.status }); }
+      if (j.status && terminal(j.status)) {
+        done = true;
+        clearInterval(pollTimer);
+        clearInterval(heartbeatTimer);
+        if (onClose) onClose(j.status);
+      }
+    } catch (e) { /* transient */ }
   };
-  let ws;
-  try {
-    ws = new WebSocket(`ws://${location.host}/ws/jobs/${jid}`);
-  } catch (e) { fallback(); return null; }
-  ws.onmessage = (ev) => {
-    const data = JSON.parse(ev.data);
-    onEvent(data);
-    if (data.type === "status" && (data.status === "completed" || data.status === "failed" || data.status === "cancelled")) {
-      settled = true;
+  const pollTimer = setInterval(pump, 700);
+  pump();
+
+  const heartbeatTimer = setInterval(() => {
+    if (done) return;
+    if (Date.now() - lastEventAt >= 12000 && Date.now() - lastHeartbeatAt >= 12000) {
+      lastHeartbeatAt = Date.now();
+      onEvent({ type: "log", text: "[*] still running - waiting for more output\n" });
     }
-  };
-  ws.onclose = () => { if (!settled) fallback(); };
-  ws.onerror = () => { if (!settled) fallback(); };
-  return ws;
+  }, 4000);
+
+  return pollTimer;
 }
 
 function endStream(el, status) {
@@ -1586,6 +1607,7 @@ async function runTool(name, params) {
       if (ev.type === "log") addLine(out, ev.text);
       else if (ev.type === "step") addLine(out, ev.text, "step-line");
       else if (ev.type === "status") {
+        const terminalEnded = ev.status === "completed" || ev.status === "failed" || ev.status === "cancelled";
         if (ev.status === "completed") {
           setRunStatus("Done - result below.", true);
           finished = true;
@@ -1593,8 +1615,10 @@ async function runTool(name, params) {
         } else if (ev.status === "failed" || ev.status === "cancelled") {
           setRunStatus("Tool " + ev.status + ".", true);
           finished = true;
+        } else {
+          setRunStatus("Running...");
         }
-        addLine(out, `\n[#] ${ev.status}`, ev.status === "completed" ? "step-line" : "log-line");
+        if (terminalEnded) addLine(out, `\n[#] ${ev.status}`, ev.status === "completed" ? "step-line" : "log-line");
       }
     }, (status) => {
       if (gen !== state.runGen) return;
