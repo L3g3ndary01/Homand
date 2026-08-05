@@ -38,6 +38,14 @@ def _wordlist_path(wl_id=None):
     path = best_password_wordlist(wl_id)
     if path:
         return path
+    # No stored wordlist chosen - prefer a real password list over subdomains.
+    for cand in ("rockyou.txt", "password.txt", "common.txt", "demo_passwords.txt"):
+        p = config.WORDLIST_DIR / cand
+        if p.exists():
+            return str(p)
+    p = config.BUILTIN_WORDLIST_DIR / "demo_passwords.txt"
+    if p.exists():
+        return str(p)
     return str(config.BUILTIN_WORDLIST_DIR / "subdomains.txt")
 
 
@@ -391,11 +399,16 @@ def run(jid, job, tasks, params):
         tasks.log(jid, "[!] Missing target host (IP or hostname).\n")
         return
     service = safe_target(params.get("service", "ssh"), r"[a-z0-9\-_]+")
+    raw_target = str(params.get("target") or "").strip()
+    if service not in FORM_SERVICES and raw_target.startswith(("http://", "https://")):
+        tasks.log(jid, f"[*] Target is a web URL but service was '{service}' - "
+                       "switching to http-post-form automatically.\n")
+        service = "http-post-form"
     login = safe_target(params.get("login", ""), r"[A-Za-z0-9._\-@+!%$&=]")
     wl = _wordlist_path(params.get("wordlist_id"))
     userlist = _wordlist_path(params.get("userlist_id")) if params.get("userlist_id") else None
     form = params.get("form") or ""
-    threads = safe_int(params.get("threads"), 16, 1, 64)
+    threads = safe_int(params.get("threads"), 8, 1, 64)
 
     pw_mode = params.get("pw_mode") or "wordlist"
     brute = pw_mode == "brute"
