@@ -220,6 +220,10 @@ bash scripts/install_linux.sh             # creates .venv and installs requireme
 
 ### Windows desktop app (.exe package)
 
+**Download:** the ready-to-run package is stored in this repository at
+[`dist/HOMAND-Windows-x64.zip`](dist/HOMAND-Windows-x64.zip) (~92 MB). On GitHub,
+open that file and click **Download raw file** (the download icon).
+
 `dist/HOMAND-Windows-x64.zip` is a self-contained Windows 10/11 x64 desktop package:
 `HOMAND.exe` launcher + bundled Python 3.12 (embeddable, win_amd64) + every Python
 library (including the desktop window stack) + the app. No Python install and no

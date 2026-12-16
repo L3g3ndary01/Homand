@@ -19,7 +19,8 @@ hydra.restore
 *.restore
 bin/
 build/
-dist/
+dist/*
+!dist/HOMAND-Windows-x64.zip
 
 # OS junk
 .DS_Store
