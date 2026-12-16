@@ -28,9 +28,11 @@ PYTHON_DEPS = {
     "ffuf": [("httpx", "httpx")],
     "vulnscan": [("httpx", "httpx")],
     "webtest": [("httpx", "httpx")],
+    "webhunt": [("httpx", "httpx"), ("bs4", "beautifulsoup4")],
+    "appscan": [("httpx", "httpx")],
 }
 
-NATIVE_TOOLS = {"cupp", "recon", "vulnscan", "webtest", "shellgen", "cracker", "ddos", "wpa"}
+NATIVE_TOOLS = {"cupp", "recon", "vulnscan", "webtest", "shellgen", "cracker", "ddos", "wpa", "webhunt", "appscan", "pc"}
 
 
 def detect_pkg_manager():
@@ -152,7 +154,7 @@ def run_install(jid, job, tasks, tool):
     tasks.log(jid, f"[*] Detected OS: {distro or 'unknown'} | package manager: {pm}\n")
     tasks.log(jid, f"[*] Installing: {' '.join(cmd)}\n")
 
-    if os.geteuid() == 0:
+    if base.is_root():
         elevated, elev_pw = cmd, None
         tasks.log(jid, "[*] Running as root.\n")
     else:

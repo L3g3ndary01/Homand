@@ -3,17 +3,22 @@ import asyncio
 import json
 import re
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import agent as agent_mod
+from . import assistant as assistant_mod
 from . import config, db
+from .catalog import tool_meta
+from .tools import appscan_tool, webhunt_tool
 from .tasks import set_loop, tasks as tm
 from .modules import identity as identity_mod
 from .tools import (cracker_tool, cupp_gen, crunch_gen, ddos_tool, ffuf_tool,
-                    hydra_tool, masscan_tool, nikto_tool, nmap_tool, recon_tool,
+                    hydra_tool, masscan_tool, nikto_tool, nmap_tool, pc_tool, recon_tool,
                     searchsploit_tool, shellgen_tool, sqlmap_tool, vulnscan_tool,
                     webtest_tool, wpa_tool, wpscan_tool)
 from .tools import formsel
@@ -21,6 +26,13 @@ from .tools import installer
 from .ai import build_engine
 from .ai import last_error as ai_last_error
 from .ai import last_used as ai_last_used
+from .ai import probe_local as ai_probe_local
+
+AI_SETTING_KEYS = ("ai_provider", "gemini_api_key", "gemini_model",
+                   "groq_api_key", "groq_model", "openrouter_api_key",
+                   "openrouter_model", "deepseek_api_key", "deepseek_model",
+                   "ollama_base_url", "ollama_model", "ollama_api_key",
+                   "hibp_api_key", "linkedin_cookie", "phone_default_country")
 
 STATIC = Path(__file__).resolve().parent / "static"
 
@@ -38,6 +50,12 @@ TOOLS = {
                "fields": ["charset", "minlen", "maxlen", "cap"]},
     "recon": {"label": "Passive Recon", "desc": "Whois, DNS, crt.sh subdomains, HTTP fingerprint", "mod": recon_tool,
               "fields": ["domain"]},
+    "pc": {"label": "PC Control", "desc": "Carefully control this computer: open apps, files, folders and links, inspect the local system and run guarded local commands (safety block-list, timeout, audit log) - toggle in Settings", "mod": pc_tool,
+           "fields": ["action", "target", "cwd", "timeout"]},
+    "webhunt": {"label": "Web Vulnerability Hunter", "desc": "Authorized website hunt with live findings: headers, TLS, cookies, exposed files (.git/.env/backups), JS secrets, forms, reflected XSS, SQLi, open redirect, CORS, methods - and finds + downloads + analyzes the .apk/.exe apps on the site", "mod": webhunt_tool,
+                "fields": ["url", "depth", "download_apps"]},
+    "appscan": {"label": "App Binary Analyzer", "desc": "Download or open an app (.apk, .exe, .msi, .elf, ...) and analyze it: Android manifest misconfigurations, exported components, dangerous permissions, hardcoded secrets, weak crypto, PE/ELF hardening, suspicious APIs, embedded commands", "mod": appscan_tool,
+                 "fields": ["url", "file"]},
     "vulnscan": {"label": "Web Vuln Scanner", "desc": "Professional non-destructive web scan: fingerprinting, path/file discovery, admin panel + default-creds, XSS/SQLi/SSTI/cmdi/traversal probes, CORS, methods + AI analysis", "mod": vulnscan_tool,
                  "fields": ["url", "depth", "admin_brute"]},
     "webtest": {"label": "Web Load Tester", "desc": "Professional HTTP stress / DoS tester for sites you own - with rate-limit bypass testing + website verdict", "mod": webtest_tool,
@@ -91,6 +109,11 @@ VALID_TOOL_ARGS = {
     "hash": r"[A-Za-z0-9$./:]+",
     "hashtype": r"[A-Za-z0-9_]+",
     "depth": r"[a-z]+",
+    "download_apps": r"(?i)true|false|on|off|1|0",
+    "action": r"[a-z_]+",
+    "target": r"[A-Za-z0-9._:/\- =?&%+,@~!\[\]'\"(){}<>|*#$;^]",
+    "cwd": r"[A-Za-z0-9._:/\-~ ]+",
+    "file": r"[A-Za-z0-9._\-]+",
     "admin_brute": r"(?i)true|false|on|off|1|0",
     "service": r"[a-z0-9\-_]+",
     "login": r"[A-Za-z0-9._\-@+!%$&=~#]",
@@ -123,8 +146,12 @@ async def lifespan(app: FastAPI):
     def _probe_ai():
         try:
             engine = build_engine(config.get())
-            if engine.available:
-                engine.generate_json("Reply with STRICT JSON only.", '{"ok": true}')
+            if not engine.available:
+                return
+            if not (engine.api_key or engine.groq_key or engine.openrouter_key or engine.deepseek_key):
+                if not ai_probe_local(engine.ollama_base, engine.ollama_key).get("up"):
+                    return
+            engine.generate_json("Reply with STRICT JSON only.", '{"ok": true}')
         except Exception:  # noqa
             pass
 
@@ -196,13 +223,11 @@ def post_consent(body: dict):
 @app.get("/api/settings")
 def get_settings():
     c = config.get()
-    out = {k: c[k] for k in ("ai_provider", "gemini_api_key", "gemini_model",
-                             "groq_api_key", "groq_model", "openrouter_api_key",
-                             "openrouter_model", "deepseek_api_key", "deepseek_model",
-                             "hibp_api_key", "linkedin_cookie", "http_timeout",
-                             "max_threads", "phone_default_country")}
+    out = {k: c[k] for k in (*AI_SETTING_KEYS, "http_timeout", "max_threads")}
     out["ai_error"] = ai_last_error()
     out["ai_used"] = ai_last_used()
+    out["pc_control_enabled"] = bool(c.get("pc_control_enabled", True))
+    out["local_ai"] = ai_probe_local(c.get("ollama_base_url"), c.get("ollama_api_key", ""))
     return out
 
 
@@ -210,10 +235,7 @@ def get_settings():
 def post_settings(body: dict):
     _require_consent()
     cfg = config.get()
-    for k in ("ai_provider", "gemini_api_key", "gemini_model",
-              "groq_api_key", "groq_model", "openrouter_api_key",
-              "openrouter_model", "deepseek_api_key", "deepseek_model",
-              "hibp_api_key", "linkedin_cookie", "phone_default_country"):
+    for k in AI_SETTING_KEYS:
         if k in body:
             cfg[k] = str(body[k])[:300]
     for k in ("http_timeout", "max_threads"):
@@ -222,6 +244,9 @@ def post_settings(body: dict):
                 cfg[k] = max(1, min(120, int(body[k])))
             except Exception:  # noqa
                 pass
+    if "pc_control_enabled" in body:
+        v = body["pc_control_enabled"]
+        cfg["pc_control_enabled"] = v if isinstance(v, bool) else str(v).strip().lower() in ("1", "true", "yes", "on")
     config.save_config(cfg)
     return {"ok": True, "model_available": _get_engine().available}
 
@@ -391,8 +416,10 @@ def list_tools():
             avail = bool(meta["mod"].available())
         except Exception:  # noqa
             avail = False
+        guide = tool_meta(name)
         out.append({"name": name, "label": meta["label"], "desc": meta["desc"],
                     "available": avail, "fields": meta["fields"],
+                    "phase": guide["phase"], "risk": guide["risk"],
                     "native": name in installer.NATIVE_TOOLS,
                     "needs_install": installer.needs_install(name),
                     "missing_deps": installer.missing_pip_packages(name),
@@ -413,6 +440,94 @@ def hydra_formscan(body: dict):
     return {"ok": True, "url": final_url, "forms": forms, "html": html}
 
 
+def _tool_job_body(tool: str, params: dict, jid: str, _j: dict):
+    """Run one registered tool synchronously inside a job and save the evidence."""
+    try:
+        result_path, count = None, None
+        if tool == "cupp":
+            result_path, count = cupp_gen.generate(jid, _j, tm, params)
+            if result_path:
+                db.insert_wordlist(Path(result_path).name, result_path, count, "cupp")
+        elif tool == "crunch":
+            result_path, count = crunch_gen.generate(jid, _j, tm, params)
+            if result_path:
+                db.insert_wordlist(Path(result_path).name, result_path, count, "crunch")
+        elif tool == "recon":
+            recon_tool.run(jid, _j, tm, params)
+        elif tool == "nmap":
+            nmap_tool.run(jid, _j, tm, params)
+        elif tool == "sqlmap":
+            sqlmap_tool.run(jid, _j, tm, params)
+        elif tool == "ffuf":
+            ffuf_tool.run(jid, _j, tm, params)
+        elif tool == "pc":
+            pc_tool.run(jid, _j, tm, params)
+        elif tool == "webhunt":
+            webhunt_tool.run(jid, _j, tm, params)
+        elif tool == "appscan":
+            appscan_tool.run(jid, _j, tm, params)
+        elif tool == "vulnscan":
+            vulnscan_tool.run(jid, _j, tm, params)
+        elif tool == "webtest":
+            webtest_tool.run(jid, _j, tm, params)
+        elif tool == "hydra":
+            hydra_tool.run(jid, _j, tm, params)
+        elif tool == "nikto":
+            nikto_tool.run(jid, _j, tm, params)
+        elif tool == "wpscan":
+            wpscan_tool.run(jid, _j, tm, params)
+        elif tool == "masscan":
+            masscan_tool.run(jid, _j, tm, params)
+        elif tool == "searchsploit":
+            searchsploit_tool.run(jid, _j, tm, params)
+        elif tool == "shellgen":
+            shellgen_tool.run(jid, _j, tm, params)
+        elif tool == "cracker":
+            cracker_tool.run(jid, _j, tm, params)
+        elif tool == "ddos":
+            ddos_tool.run(jid, _j, tm, params)
+        elif tool == "wpa":
+            wpa_tool.run(jid, _j, tm, params)
+        log_snapshot = "".join(_j.get("log", [])[-2000:])
+        db.insert_scan(f"tool:{tool}", json.dumps(params, ensure_ascii=False)[:400],
+                       "cancelled" if _j.get("cancel") else "completed",
+                       {"params": params, "output": log_snapshot},
+                       log_snapshot)
+    except Exception as e:  # noqa
+        tm.log(jid, f"\n[!] Tool error: {e}\n")
+        log_snapshot = "".join(_j.get("log", [])[-2000:])
+        db.insert_scan(f"tool:{tool}", json.dumps(params, ensure_ascii=False)[:400],
+                       "error", {"params": params, "output": log_snapshot}, log_snapshot)
+        raise
+
+
+def _run_tool_now(tool: str, params: dict, parent_job: dict) -> dict:
+    """Run a tool synchronously for Autopilot. Returns status and full output."""
+    if tool not in TOOLS:
+        return {"job_id": "", "status": "failed", "output": f"Unknown tool: {tool}"}
+    safe = _sanitize(dict(params or {}))
+    jid, job = tm.create_job(f"tool:{tool}", f"{TOOLS[tool]['label']}",
+                             json.dumps(safe, ensure_ascii=False)[:120])
+    if isinstance(parent_job, dict):
+        parent_job.setdefault("children", []).append(jid)
+        job["_parent"] = parent_job.get("id")
+        if parent_job.get("session_id") is not None:
+            job["session_id"] = parent_job.get("session_id")
+        if parent_job.get("cancel"):
+            tm.cancel(jid)
+    try:
+        _tool_job_body(tool, safe, jid, job)
+        job["status"] = "cancelled" if job.get("cancel") else "completed"
+    except Exception as e:  # noqa
+        job["status"] = "failed"
+        job["error"] = str(e)
+    job["finished_at"] = datetime.utcnow().isoformat() + "Z"
+    tm.emit(jid, {"type": "status", "status": job["status"], "error": job.get("error")})
+    tm.emit("global", {"type": "job_list"})
+    return {"job_id": jid, "status": job["status"],
+            "output": "".join(job.get("log", []))}
+
+
 @app.post("/api/tools/{tool}/run")
 def run_tool(tool: str, body: dict):
     _require_consent()
@@ -425,60 +540,7 @@ def run_tool(tool: str, body: dict):
     jid, job = tm.create_job(f"tool:{tool}", f"{meta['label']}", json.dumps(params, ensure_ascii=False)[:120])
     if sudo_password:
         job["_sudo"] = sudo_password
-
-    def worker(j, _j):
-        try:
-            result_path, count = None, None
-            if tool == "cupp":
-                result_path, count = cupp_gen.generate(j, _j, tm, params)
-                if result_path:
-                    db.insert_wordlist(Path(result_path).name, result_path, count, "cupp")
-            elif tool == "crunch":
-                result_path, count = crunch_gen.generate(j, _j, tm, params)
-                if result_path:
-                    db.insert_wordlist(Path(result_path).name, result_path, count, "crunch")
-            elif tool == "recon":
-                recon_tool.run(j, _j, tm, params)
-            elif tool == "nmap":
-                nmap_tool.run(j, _j, tm, params)
-            elif tool == "sqlmap":
-                sqlmap_tool.run(j, _j, tm, params)
-            elif tool == "ffuf":
-                ffuf_tool.run(j, _j, tm, params)
-            elif tool == "vulnscan":
-                vulnscan_tool.run(j, _j, tm, params)
-            elif tool == "webtest":
-                webtest_tool.run(j, _j, tm, params)
-            elif tool == "hydra":
-                hydra_tool.run(j, _j, tm, params)
-            elif tool == "nikto":
-                nikto_tool.run(j, _j, tm, params)
-            elif tool == "wpscan":
-                wpscan_tool.run(j, _j, tm, params)
-            elif tool == "masscan":
-                masscan_tool.run(j, _j, tm, params)
-            elif tool == "searchsploit":
-                searchsploit_tool.run(j, _j, tm, params)
-            elif tool == "shellgen":
-                shellgen_tool.run(j, _j, tm, params)
-            elif tool == "cracker":
-                cracker_tool.run(j, _j, tm, params)
-            elif tool == "ddos":
-                ddos_tool.run(j, _j, tm, params)
-            elif tool == "wpa":
-                wpa_tool.run(j, _j, tm, params)
-            log_snapshot = "".join(_j.get("log", [])[-2000:])
-            db.insert_scan(f"tool:{tool}", json.dumps(params, ensure_ascii=False)[:400],
-                           "cancelled" if _j.get("cancel") else "completed",
-                           {"params": params, "output": log_snapshot},
-                           log_snapshot)
-        except Exception as e:  # noqa
-            tm.log(j, f"\n[!] Tool error: {e}\n")
-            log_snapshot = "".join(_j.get("log", [])[-2000:])
-            db.insert_scan(f"tool:{tool}", json.dumps(params, ensure_ascii=False)[:400],
-                           "error", {"params": params, "output": log_snapshot}, log_snapshot)
-
-    tm.submit(jid, worker)
+    tm.submit(jid, lambda j, _j: _tool_job_body(tool, params, j, _j))
     return {"job_id": jid}
 
 
@@ -552,6 +614,173 @@ async def ws_events(websocket: WebSocket):
         pass
     finally:
         tm.unsubscribe("global", websocket)
+
+
+# ---------------------------------------------------------------- AI assistant
+@app.get("/api/assistant/sessions")
+def assistant_sessions():
+    return db.list_chat_sessions()
+
+
+@app.post("/api/assistant/sessions")
+def assistant_new_session(body: dict = None):
+    title = str((body or {}).get("title") or "New chat").strip()[:80] or "New chat"
+    sid = db.create_chat_session(title)
+    return {"id": sid, "title": title}
+
+
+@app.get("/api/assistant/sessions/{sid}")
+def assistant_get_session(sid: int):
+    session = db.get_chat_session(sid)
+    if not session:
+        raise HTTPException(404, "Chat session not found")
+    return session
+
+
+@app.delete("/api/assistant/sessions/{sid}")
+def assistant_delete_session(sid: int):
+    db.delete_chat_session(sid)
+    return {"ok": True}
+
+
+@app.post("/api/assistant/chat")
+def assistant_chat(body: dict):
+    message = str(body.get("message") or "").strip()[:6000]
+    if not message:
+        raise HTTPException(400, "Empty message")
+    session_id = body.get("session_id")
+    try:
+        session_id = int(session_id) if session_id else None
+    except (TypeError, ValueError):
+        session_id = None
+    session = db.get_chat_session(session_id) if session_id else None
+    if session_id and session is None:
+        session_id = None
+    history = session["messages"][-12:] if session else []
+
+    tool_context = body.get("tool_context")
+    if isinstance(tool_context, dict):
+        params_in = tool_context.get("params")
+        tool_context = {
+            "tool": str(tool_context.get("tool") or "")[:40],
+            "params": params_in if isinstance(params_in, dict) else {},
+            "output": str(tool_context.get("output") or "")[:8000],
+        }
+    else:
+        tool_context = None
+
+    if session_id is None:
+        title = " ".join(message.split())[:70] or "New chat"
+        session_id = db.create_chat_session(title)
+    db.insert_chat_message(session_id, "user", message)
+
+    result = assistant_mod.chat(config.get(), history, message, tool_context, set(TOOLS))
+    actions = result.get("actions") or []
+    db.insert_chat_message(session_id, "assistant", result.get("reply", ""), actions)
+    return {
+        "session_id": session_id,
+        "reply": result.get("reply", ""),
+        "actions": actions,
+        "ai_available": result.get("ai_available", False),
+        "provider": result.get("provider", ""),
+        "model": result.get("model", ""),
+        "error": result.get("error", ""),
+    }
+
+
+@app.post("/api/assistant/autopilot")
+def assistant_autopilot(body: dict):
+    """Start the autonomous agent: it plans, runs tools, observes and repeats."""
+    _require_consent()
+    goal = str(body.get("goal") or body.get("message") or "").strip()[:6000]
+    if not goal:
+        raise HTTPException(400, "Empty goal")
+    session_id = body.get("session_id")
+    try:
+        session_id = int(session_id) if session_id else None
+    except (TypeError, ValueError):
+        session_id = None
+    session = db.get_chat_session(session_id) if session_id else None
+    if session_id and session is None:
+        session_id = None
+    history = session["messages"][-12:] if session else []
+    try:
+        max_steps = int(body.get("max_steps") or agent_mod.DEFAULT_STEPS)
+    except (TypeError, ValueError):
+        max_steps = agent_mod.DEFAULT_STEPS
+    max_steps = max(1, min(agent_mod.MAX_STEPS, max_steps))
+    if session_id is None:
+        title = " ".join(goal.split())[:70] or "Autopilot"
+        session_id = db.create_chat_session(title)
+    db.insert_chat_message(session_id, "user", goal)
+    jid, job = tm.create_job("agent", f"Autopilot: {' '.join(goal.split())[:60]}", goal[:200])
+    job["session_id"] = session_id
+    cfg = config.get()
+    tm.submit(jid, lambda j, _j: agent_mod.run_agent(
+        j, _j, cfg, session_id, history, goal, set(TOOLS),
+        lambda tool, params, parent: _run_tool_now(tool, params, parent), max_steps))
+    return {"job_id": jid, "session_id": session_id, "max_steps": max_steps}
+
+
+# ---------------------------------------------------------------- findings
+@app.get("/api/findings")
+def api_list_findings(session_id: str = None, limit: int = 200):
+    sid = None
+    if session_id not in (None, ""):
+        if str(session_id) == "none":
+            sid = "none"
+        else:
+            try:
+                sid = int(session_id)
+            except (TypeError, ValueError):
+                raise HTTPException(400, "Invalid session_id")
+    return db.list_findings(sid, limit)
+
+
+@app.get("/api/findings/{fid}")
+def api_get_finding(fid: int):
+    f = db.get_finding(fid)
+    if not f:
+        raise HTTPException(404, "Finding not found")
+    return f
+
+
+@app.delete("/api/findings/{fid}")
+def api_delete_finding(fid: int):
+    db.delete_finding(fid)
+    return {"ok": True}
+
+
+@app.post("/api/findings/{fid}/explain")
+def api_explain_finding(fid: int):
+    """Ask the AI for a deeper, target-specific explanation of one finding."""
+    _require_consent()
+    f = db.get_finding(fid)
+    if not f:
+        raise HTTPException(404, "Finding not found")
+    engine = build_engine(config.get())
+    if not engine.available:
+        raise HTTPException(503, "No AI provider configured. Add local Ollama or a free API key in Settings.")
+    system = (
+        "You are HOMAND Copilot, a senior penetration tester and mentor. Explain ONE confirmed security finding "
+        "to the owner of the tested asset in clear, professional English. Use markdown with these sections: "
+        "## What is it, ## Why it matters here, ## How to verify it (numbered steps with exact commands or requests), "
+        "## What an attacker can do with it (2-3 concrete scenarios), ## How to fix it (step by step), ## References. "
+        "Use only the finding data given. Do not invent extra vulnerabilities. Keep it practical and concise."
+    )
+    prompt = (
+        "FINDING DATA:\n" + json.dumps({
+            k: f.get(k) for k in ("title", "severity", "category", "target", "location", "cwe", "cvss",
+                                   "description", "evidence", "how_to_use", "impact", "remediation", "tool")
+        }, ensure_ascii=False, indent=1)[:9000]
+    )
+    text = engine.generate(system, prompt, timeout=120)
+    if not text:
+        raise HTTPException(502, f"AI provider did not answer: {engine.error or 'unknown error'}"[:300])
+    f["ai_explain"] = text.strip()[:14000]
+    db.update_finding_data(fid, f)
+    return {"id": fid, "explain": f["ai_explain"],
+            "provider": getattr(engine, "last_provider", ""), "model": getattr(engine, "last_model", "")}
 
 
 # ---------------------------------------------------------------- wordlists

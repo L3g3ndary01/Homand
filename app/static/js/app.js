@@ -15,6 +15,14 @@ const state = {
   toolForms: {},
   photoId: null,
   photoUrl: null,
+  chatSessionId: null,
+  chatSending: false,
+  chatSkipLoad: false,
+  chatActions: [],
+  chatAgentJob: null,
+  lastToolRun: null,
+  chatFindings: [],
+  findingCurrent: null,
 };
 
 /* ---------------- utilities ---------------- */
@@ -140,9 +148,10 @@ function mdToHtml(md) {
 function switchTab(name) {
   $$(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + name));
   $$(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
-  const titles = { dashboard: "Dashboard", identity: "Identity Search", tools: "Security Tools", wordlists: "Wordlists", evidence: "Evidence", settings: "Settings" };
+  const titles = { dashboard: "Dashboard", assistant: "AI Assistant", identity: "Identity Search", tools: "Security Tools", wordlists: "Wordlists", evidence: "Evidence", settings: "Settings" };
   $("#pageTitle").textContent = titles[name] || name;
   if (name === "dashboard") loadDashboard();
+  if (name === "assistant") loadAssistant();
   if (name === "tools") loadTools();
   if (name === "wordlists") loadWordlists();
   if (name === "evidence") loadEvidence();
@@ -573,8 +582,8 @@ function renderCandidates(results, scanId) {
     const heading = document.createElement("div");
     heading.className = "muted";
     heading.textContent = results.ai_available
-      ? `Gemini AI grouped ${results.candidates.length} candidate account(s) into ${groups.length} potential identit${groups.length === 1 ? "y" : "ies"}.`
-      : `AI is offline (no Gemini key) - all candidates grouped together. Add a key in Settings for smart grouping.`;
+      ? `AI grouped ${results.candidates.length} candidate account(s) into ${groups.length} potential identit${groups.length === 1 ? "y" : "ies"}.`
+      : `AI is offline (no local model or API key) - all candidates grouped together. Add a local Ollama model or a free key in Settings for smart grouping.`;
     groupsEl.appendChild(heading);
     groups.forEach((g, i) => {
       const accs = (g.accounts || []).length;
@@ -848,6 +857,33 @@ async function downloadJSON(scanId) {
 
 /* ---------------- tools ---------------- */
 const TOOL_FIELDS = {
+  pc: [
+    { name: "action", label: "Action", type: "select", options: [
+      ["open_app", "Open an application"],
+      ["open_url", "Open a link in the browser"],
+      ["open_path", "Open a file or folder"],
+      ["list_dir", "List a folder"],
+      ["system_info", "System information"],
+      ["list_processes", "List running processes"],
+      ["run_command", "Run a local command (guarded)"],
+    ], val: "system_info" },
+    { name: "target", label: "Target (app name, URL, path or command)", type: "text", full: true, placeholder: "e.g. notepad, https://example.com, ~/Downloads, or: whoami" },
+    { name: "cwd", label: "Working folder (run_command only, optional)", type: "text", placeholder: "~" },
+    { name: "timeout", label: "Timeout seconds (run_command, max 120)", type: "number", val: 30 },
+  ],
+  webhunt: [
+    { name: "url", label: "Website URL (authorized target)", type: "text", placeholder: "https://your-site.example", full: true },
+    { name: "depth", label: "Depth", type: "select", options: [
+      ["light", "Light (home page + quick checks)"],
+      ["normal", "Normal (crawl up to 8 pages + probes)"],
+      ["deep", "Deep (20 pages, more JS + parameter probes)"],
+    ], val: "normal" },
+    { name: "download_apps", label: "Download and analyze the app packages found (.apk, .exe, .msi, ...)", type: "check", full: true, val: true },
+  ],
+  appscan: [
+    { name: "url", label: "App download URL (.apk, .exe, .msi, .elf, ...)", type: "text", placeholder: "https://your-site.example/app.apk", full: true },
+    { name: "file", label: "or a local file already in data/downloads", type: "text", placeholder: "app.apk", full: true },
+  ],
   nmap: [
     { name: "target", label: "Target (IP, host or CIDR)", type: "text", placeholder: "scanme.nmap.org or 10.0.0.0/24", full: true },
     { name: "preset", label: "Preset", type: "select", options: [
@@ -1075,6 +1111,7 @@ async function loadTools() {
       const badgeCls = t.available ? "ok" : (t.native && !needLibs ? "ok" : "no");
       const depLine = (t.missing_deps && t.missing_deps.length)
         ? `<div class="muted small" style="margin-top:6px">libraries needed: <code>${esc(t.missing_deps.join(", "))}</code></div>` : "";
+      const metaLine = [t.phase, t.risk ? `risk: ${t.risk}` : ""].filter(Boolean).join(" · ");
       let btns = "";
       if (t.available && !needLibs) {
         btns = `<button class="btn primary" onclick="openTool('${t.name}')">Configure</button>`;
@@ -1085,6 +1122,7 @@ async function loadTools() {
       <div class="card">
         <div class="lbl" style="margin-bottom:6px">${esc(t.label)}</div>
         <div class="muted" style="min-height:34px;margin-bottom:10px">${esc(t.desc)}</div>
+        ${metaLine ? `<div class="muted small" style="margin-bottom:6px">${esc(metaLine)}</div>` : ""}
         ${depLine}
         <div class="row-between" style="margin-top:10px">
           <span class="badge ${badgeCls}">${badge}</span>
@@ -1132,6 +1170,8 @@ function openRunWindow(title) {
   if (el.spinner) el.spinner.classList.remove("done");
   if (el.copy) el.copy.classList.add("hidden");
   if (el.cancel) el.cancel.classList.remove("hidden");
+  const anBtn = $("#runAnalyze");
+  if (anBtn) anBtn.classList.add("hidden");
   if (el.out) el.out.textContent = "";
   const endBtn = $("#runEnd");
   if (endBtn) { endBtn.classList.add("hidden"); endBtn.classList.remove("pulse"); }
@@ -1225,11 +1265,13 @@ async function installTool(name) {
   };
 }
 
-function openTool(name) {
+function openTool(name, prefill) {
   const fields = TOOL_FIELDS[name] || [];
   $("#modalTitle").textContent = name.toUpperCase();
-  $("#modalDesc").textContent = fields.map((f) => f.label).length + " parameters";
   $("#modalDesc").textContent = "";
+  if (prefill && typeof prefill === "object" && Object.keys(prefill).length) {
+    $("#modalDesc").textContent = "Pre-filled by the AI assistant - review every field before running.";
+  }
   const form = $("#toolForm");
   form.innerHTML = "";
   const grid = document.createElement("div");
@@ -1509,6 +1551,25 @@ function openTool(name) {
   submit.style.gridColumn = "1 / -1";
   grid.appendChild(submit);
   form.appendChild(grid);
+  if (prefill && typeof prefill === "object") {
+    Object.keys(prefill).forEach((k) => {
+      const el = grid.querySelector(`[name="${k}"]`);
+      if (!el) return;
+      const v = prefill[k];
+      if (el.type === "checkbox") {
+        el.checked = v === true || v === "true" || v === 1 || v === "1";
+      } else if (el.tagName === "SELECT") {
+        if ([...el.options].some((o) => o.value === String(v))) {
+          el.value = String(v);
+          el.dispatchEvent(new Event("change"));
+        }
+      } else {
+        el.value = String(v);
+        el.dispatchEvent(new Event("change"));
+      }
+    });
+    estCalcs.forEach((c) => c());
+  }
   $("#toolModal").classList.remove("hidden");
   form.onsubmit = (e) => {
     e.preventDefault();
@@ -1597,9 +1658,18 @@ function initPickerModal() {
 }
 
 
+function showAnalyzeButton() {
+  const btn = $("#runAnalyze");
+  const out = $("#runOutput");
+  if (btn && state.lastToolRun && out && (out.textContent || "").trim()) {
+    btn.classList.remove("hidden");
+  }
+}
+
 async function runTool(name, params) {
   switchTab("tools");
   openRunWindow(name.toUpperCase() + " output");
+  state.lastToolRun = { tool: name, params };
   const gen = state.runGen;
   if (name === "webtest" || name === "ddos") armStopButton(true);
   const out = getRunEls().out;
@@ -1624,7 +1694,10 @@ async function runTool(name, params) {
         } else {
           setRunStatus("Running...");
         }
-        if (terminalEnded) addLine(out, `\n[#] ${ev.status}`, ev.status === "completed" ? "step-line" : "log-line");
+        if (terminalEnded) {
+          addLine(out, `\n[#] ${ev.status}`, ev.status === "completed" ? "step-line" : "log-line");
+          showAnalyzeButton();
+        }
       }
     }, (status) => {
       if (gen !== state.runGen) return;
@@ -1632,6 +1705,7 @@ async function runTool(name, params) {
         if (status === "timeout" && !out.textContent.trim()) addLine(out, "[!] No output received (check the server log).", "log-line");
         setRunStatus("Finished (" + status + ").", true);
         finished = true;
+        showAnalyzeButton();
       }
     });
   } catch (e) {
@@ -1854,6 +1928,8 @@ function viewToolScan(scan) {
   getRunEls().cancel.classList.add("hidden");
   const endBtn = $("#runEnd");
   if (endBtn) endBtn.classList.add("hidden");
+  state.lastToolRun = { tool: scan.kind.replace("tool:", ""), params };
+  showAnalyzeButton();
 }
 
 async function deleteScan(id) {
@@ -1868,6 +1944,432 @@ async function deleteAllScans() {
   loadEvidence();
 }
 
+/* ---------------- AI assistant ---------------- */
+function chatActionButtons(actions) {
+  if (!actions || !actions.length) return "";
+  return `<div class="chat-actions">` + actions.map((a) => {
+    state.chatActions.push(a);
+    const idx = state.chatActions.length - 1;
+    const label = a.label || ((a.tool || "tool") + " settings");
+    return `<button class="btn ghost" onclick="openChatAction(${idx})">Open ${esc(label)}</button>`;
+  }).join("") + `</div>`;
+}
+
+function openChatAction(idx) {
+  const a = state.chatActions[idx];
+  if (!a) return;
+  if (!TOOL_FIELDS[a.tool]) { alert("Unknown tool: " + a.tool); return; }
+  switchTab("tools");
+  openTool(a.tool, a.params || {});
+}
+
+function renderChatMessages(messages, pendingText) {
+  const box = $("#chatMessages");
+  if (!box) return;
+  state.chatActions = [];
+  if (!messages || !messages.length) {
+    box.innerHTML = `<div class="chat-welcome"><b>HOMAND Copilot</b><br>Tell me what you want to do. Try: <i>"Hunt this website for vulnerabilities and check the apps on it: https://your-site.example"</i>.<br><br>In <b>Autopilot</b> mode I plan the work, run the HOMAND tools myself (web hunt, app analysis, scans and more), read the real output, dig deeper into every finding, and keep trying until your goal is done. Confirmed vulnerabilities appear in the <b>Findings</b> panel below in real time - click one for the full explanation. I can also open apps, files, folders and links on this computer (PC Control). Press <b>Stop</b> at any time.<br><br>Turn Autopilot off to only chat and get advice with pre-filled tool settings. I use your local AI (Ollama) first, then free cloud keys.</div>`;
+  } else {
+    box.innerHTML = messages.map((m) => {
+      if (m.role === "user") {
+        return `<div class="chat-msg user"><div class="chat-role">You</div>${esc(m.content)}</div>`;
+      }
+      return `<div class="chat-msg assistant"><div class="chat-role">HOMAND Copilot</div>
+        <div class="report">${mdToHtml(m.content || "")}</div>${chatActionButtons(m.actions || [])}</div>`;
+    }).join("");
+  }
+  if (pendingText) {
+    box.insertAdjacentHTML("beforeend", `<div class="chat-msg assistant pending"><div class="chat-role">HOMAND Copilot</div>${esc(pendingText)}</div>`);
+  }
+  box.scrollTop = box.scrollHeight;
+}
+
+function setChatStatus(text, color) {
+  const el = $("#chatStatus");
+  if (!el) return;
+  el.textContent = text || "";
+  el.style.color = color || "";
+}
+
+async function loadChatSessions(selectedId) {
+  try {
+    const sessions = await api("/api/assistant/sessions");
+    const sel = $("#chatSessions");
+    if (!sel) return;
+    const cur = selectedId || state.chatSessionId || "";
+    sel.innerHTML = `<option value="">New chat</option>` + sessions.map((s) =>
+      `<option value="${s.id}">${esc((s.title || "Chat").slice(0, 48))}${s.message_count ? " (" + s.message_count + ")" : ""}</option>`).join("");
+    sel.value = cur ? String(cur) : "";
+  } catch (e) { /* session list is optional */ }
+}
+
+async function openChatSession(id) {
+  if (!id) { state.chatSessionId = null; $("#chatSessions").value = ""; renderChatMessages([]); await loadFindings(); return; }
+  try {
+    const s = await api(`/api/assistant/sessions/${id}`);
+    state.chatSessionId = s.id;
+    renderChatMessages(s.messages || []);
+    $("#chatSessions").value = String(s.id);
+    setChatStatus("");
+    await loadFindings();
+  } catch (e) { setChatStatus("Could not load chat: " + e.message, "var(--red)"); }
+}
+
+async function loadAssistant() {
+  let sessions = [];
+  try { sessions = await api("/api/assistant/sessions"); } catch (e) { sessions = []; }
+  if (state.chatSkipLoad) {
+    state.chatSkipLoad = false;
+    await loadChatSessions(state.chatSessionId);
+    return;
+  }
+  if (state.chatSending) return;
+  if (state.chatSessionId && !sessions.some((s) => s.id === state.chatSessionId)) state.chatSessionId = null;
+  if (!state.chatSessionId && sessions.length) state.chatSessionId = sessions[0].id;
+  await loadChatSessions(state.chatSessionId);
+  if (state.chatSending) return;
+  if (state.chatSessionId) await openChatSession(state.chatSessionId);
+  else renderChatMessages([]);
+}
+
+async function newChat() {
+  state.chatSessionId = null;
+  const sel = $("#chatSessions");
+  if (sel) sel.value = "";
+  renderChatMessages([]);
+  setChatStatus("");
+  state.chatFindings = [];
+  renderFindings();
+  loadFindings();
+  const input = $("#chatInput");
+  if (input) input.focus();
+}
+
+async function deleteChat() {
+  const id = state.chatSessionId;
+  if (!id) { newChat(); return; }
+  if (!confirm("Delete this conversation?")) return;
+  try {
+    await api(`/api/assistant/sessions/${id}`, { method: "DELETE" });
+    state.chatSessionId = null;
+    await loadAssistant();
+    if (!state.chatSessionId) renderChatMessages([]);
+  } catch (e) { setChatStatus("Delete failed: " + e.message, "var(--red)"); }
+}
+
+async function sendChat(message, toolContext) {
+  const text = (message || "").trim();
+  if (!text || state.chatSending) return;
+  state.chatSending = true;
+  const sendBtn = $("#chatSend");
+  if (sendBtn) sendBtn.disabled = true;
+  const box = $("#chatMessages");
+  if (!state.chatSessionId) box.innerHTML = "";
+  const userEl = document.createElement("div");
+  userEl.className = "chat-msg user";
+  userEl.innerHTML = `<div class="chat-role">You</div>${esc(text)}`;
+  box.appendChild(userEl);
+  box.insertAdjacentHTML("beforeend", `<div id="chatPending" class="chat-msg assistant pending"><div class="chat-role">HOMAND Copilot</div>Thinking...</div>`);
+  box.scrollTop = box.scrollHeight;
+  setChatStatus("Waiting for the AI engine (local Ollama first, then free cloud providers)...");
+  try {
+    const body = { message: text };
+    if (state.chatSessionId) body.session_id = state.chatSessionId;
+    if (toolContext) body.tool_context = toolContext;
+    const r = await api("/api/assistant/chat", { method: "POST", body });
+    state.chatSessionId = r.session_id;
+    const pending = $("#chatPending");
+    if (pending) {
+      pending.classList.remove("pending");
+      const who = r.provider ? ` · ${esc(r.provider)}${r.model ? " (" + esc(r.model) + ")" : ""}` : "";
+      pending.innerHTML = `<div class="chat-role">HOMAND Copilot${who}</div>
+        <div class="report">${mdToHtml(r.reply || "")}</div>${chatActionButtons(r.actions || [])}`;
+    }
+    box.scrollTop = box.scrollHeight;
+    if (r.ai_available) {
+      setChatStatus(r.provider ? `Answered by ${r.provider}${r.model ? " · " + r.model : ""}` : "", "var(--green)");
+    } else {
+      setChatStatus(r.error ? "AI unavailable: " + r.error : "AI unavailable - configure local Ollama or a free API key in Settings.", "var(--yellow)");
+    }
+    await loadChatSessions(state.chatSessionId);
+    if (r.provider) refreshAiStatus();
+  } catch (e) {
+    const pending = $("#chatPending");
+    if (pending) {
+      pending.classList.remove("pending");
+      pending.innerHTML = `<div class="chat-role">HOMAND Copilot</div><div class="muted">Error: ${esc(e.message)}</div>`;
+    }
+    setChatStatus("Request failed: " + e.message, "var(--red)");
+  } finally {
+    state.chatSending = false;
+    if (sendBtn) sendBtn.disabled = false;
+  }
+}
+
+function setAgentBusy(busy) {
+  state.chatSending = busy;
+  const sendBtn = $("#chatSend");
+  if (sendBtn) sendBtn.disabled = busy;
+  const stopBtn = $("#chatStop");
+  if (stopBtn) stopBtn.classList.toggle("hidden", !busy);
+}
+
+async function stopAgent() {
+  const jid = state.chatAgentJob;
+  if (!jid) return;
+  setChatStatus("Stopping Autopilot...", "var(--yellow)");
+  try { await api(`/api/jobs/${jid}/cancel`, { method: "POST" }); } catch (e) { /* ignore */ }
+}
+
+function submitChat(text, toolContext) {
+  const autoEl = $("#chatAutoMode");
+  const auto = autoEl && autoEl.checked;
+  if (auto && !toolContext) return sendAgent(text);
+  return sendChat(text, toolContext);
+}
+
+async function sendAgent(goal) {
+  const text = (goal || "").trim();
+  if (!text || state.chatSending) return;
+  setAgentBusy(true);
+  const box = $("#chatMessages");
+  if (!state.chatSessionId) box.innerHTML = "";
+  const userEl = document.createElement("div");
+  userEl.className = "chat-msg user";
+  userEl.innerHTML = `<div class="chat-role">You</div>${esc(text)}`;
+  box.appendChild(userEl);
+  box.insertAdjacentHTML("beforeend", `<div id="agentRun" class="chat-msg assistant pending"><div class="chat-role">HOMAND Copilot &middot; Autopilot</div><div id="agentSteps" class="agent-steps"></div><div id="agentFinal" class="report"></div></div>`);
+  box.scrollTop = box.scrollHeight;
+  setChatStatus("Autopilot is planning...");
+  let actCounter = 0;
+  const stepsEl = () => $("#agentSteps");
+  const scrollBox = () => { box.scrollTop = box.scrollHeight; };
+
+  const onEvent = (ev) => {
+    const host = stepsEl();
+    if (!host) return;
+    if (ev.type === "agent_step") {
+      const msg = ev.message || (ev.thought ? ev.thought.slice(0, 140) : "Planning...");
+      setChatStatus(`Autopilot step ${ev.step}: ${msg}`);
+      host.insertAdjacentHTML("beforeend",
+        `<div class="agent-step"><div class="agent-step-head"><span class="agent-step-num">Step ${ev.step}</span>${esc(msg)}</div>` +
+        (ev.thought && ev.thought !== ev.message ? `<div class="muted small agent-thought">${esc(ev.thought)}</div>` : "") +
+        `</div>`);
+      scrollBox();
+    } else if (ev.type === "agent_action_start") {
+      actCounter += 1;
+      host.insertAdjacentHTML("beforeend",
+        `<div class="agent-action" data-act="${actCounter}" data-tool="${esc(ev.tool || "")}">` +
+        `<div class="agent-action-head"><span class="spinner small"></span><b>${esc(ev.label || ev.tool)}</b> <span class="muted small">${esc(ev.tool || "")}</span></div>` +
+        `<pre class="agent-params">${esc(JSON.stringify(ev.params || {}, null, 2))}</pre>` +
+        `<pre class="agent-output hidden"></pre></div>`);
+      setChatStatus(`Autopilot step ${ev.step}: running ${ev.tool}...`);
+      scrollBox();
+    } else if (ev.type === "agent_action_end") {
+      const cards = $$("#agentSteps .agent-action");
+      let card = null;
+      for (let i = cards.length - 1; i >= 0; i--) {
+        if (cards[i].dataset.tool === (ev.tool || "") && !cards[i].dataset.done) { card = cards[i]; break; }
+      }
+      if (!card && cards.length) card = cards[cards.length - 1];
+      if (card) {
+        card.dataset.done = "1";
+        const spin = card.querySelector(".spinner");
+        if (spin) { spin.classList.remove("spinner", "small"); }
+        const head = card.querySelector(".agent-action-head");
+        if (head) head.insertAdjacentHTML("beforeend", ` <span class="badge ${ev.status === "completed" ? "ok" : "warn"}">${esc(ev.status || "completed")}</span>`);
+        const out = card.querySelector(".agent-output");
+        if (out) {
+          out.textContent = String(ev.output || "(no output)").slice(0, 6000);
+          out.classList.remove("hidden");
+          out.classList.add("open");
+        }
+      }
+      setChatStatus(`Autopilot step ${ev.step}: ${ev.tool} finished (${ev.status || "completed"})`);
+      scrollBox();
+    } else if (ev.type === "finding") {
+      addFinding(ev.finding);
+      if (ev.finding) setChatStatus(`New ${ev.finding.severity} finding: ${ev.finding.title}`);
+      scrollBox();
+    } else if (ev.type === "task_log") {
+      const openCards = $$("#agentSteps .agent-action").filter((c) => !c.dataset.done);
+      const card = openCards[openCards.length - 1];
+      if (card) {
+        let live = card.querySelector(".agent-live");
+        if (!live) {
+          live = document.createElement("pre");
+          live.className = "agent-live";
+          card.insertBefore(live, card.querySelector(".agent-output"));
+        }
+        live.textContent = (live.textContent + String(ev.text || "")).slice(-1400);
+        scrollBox();
+      }
+    } else if (ev.type === "agent_final") {
+      const fin = $("#agentFinal");
+      if (fin) fin.innerHTML = mdToHtml(ev.reply || "");
+      setChatStatus(ev.status === "cancelled" ? "Autopilot stopped." : "Autopilot finished.", ev.status === "cancelled" ? "var(--yellow)" : "var(--green)");
+      scrollBox();
+    }
+  };
+
+  try {
+    const body = { goal: text };
+    if (state.chatSessionId) body.session_id = state.chatSessionId;
+    const ms = parseInt(($("#agentMaxSteps") || {}).value || "8", 10);
+    if (ms) body.max_steps = Math.max(1, Math.min(16, ms));
+    const r = await api("/api/assistant/autopilot", { method: "POST", body });
+    state.chatSessionId = r.session_id;
+    state.chatAgentJob = r.job_id;
+    await loadChatSessions(state.chatSessionId);
+    connectStream(r.job_id, onEvent, async (status) => {
+      state.chatAgentJob = null;
+      setAgentBusy(false);
+      if (status === "failed" && !($("#agentFinal") || {}).innerHTML) {
+        setChatStatus("Autopilot failed.", "var(--red)");
+      }
+      const sid = state.chatSessionId;
+      await loadChatSessions(sid);
+      if (sid && !state.chatSending) await openChatSession(sid);
+    });
+  } catch (e) {
+    state.chatAgentJob = null;
+    setAgentBusy(false);
+    const fin = $("#agentFinal");
+    if (fin) fin.innerHTML = `<div class="muted">Error: ${esc(e.message)}</div>`;
+    const run = $("#agentRun");
+    if (run) run.classList.remove("pending");
+    setChatStatus("Autopilot failed: " + e.message, "var(--red)");
+  }
+}
+
+/* ---------------- findings (live + detail modal) ---------------- */
+const SEV_ORDER = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
+
+function findingCardHtml(f) {
+  const sev = String(f.severity || "info").toLowerCase();
+  return `<button type="button" class="finding-card sev-${esc(sev)}" data-fid="${f.id}">
+    <span class="sev-badge sev-${esc(sev)}">${esc(sev)}</span>
+    <span class="finding-title">${esc(f.title || "Finding")}</span>
+    <span class="finding-loc">${esc(String(f.location || f.target || "").slice(0, 90))}</span>
+  </button>`;
+}
+
+function renderFindings() {
+  const box = $("#findingsList");
+  if (!box) return;
+  const items = (state.chatFindings || []).slice().sort((a, b) =>
+    ((SEV_ORDER[a.severity] ?? 9) - (SEV_ORDER[b.severity] ?? 9)) || ((a.id || 0) - (b.id || 0)));
+  const cnt = $("#findingsCount");
+  if (cnt) cnt.textContent = items.length ? `(${items.length})` : "";
+  if (!items.length) {
+    box.innerHTML = `<div class="muted small">No findings yet. Run the Autopilot on an authorized website or app - confirmed vulnerabilities appear here in real time.</div>`;
+    return;
+  }
+  box.innerHTML = items.map(findingCardHtml).join("");
+  box.querySelectorAll(".finding-card").forEach((el) => {
+    el.onclick = () => openFinding(parseInt(el.dataset.fid, 10));
+  });
+}
+
+function addFinding(f) {
+  if (!f || !f.id) return;
+  const i = state.chatFindings.findIndex((x) => x.id === f.id);
+  if (i >= 0) state.chatFindings[i] = f; else state.chatFindings.push(f);
+  renderFindings();
+}
+
+async function loadFindings() {
+  try {
+    const q = state.chatSessionId ? `session_id=${state.chatSessionId}` : "session_id=none";
+    state.chatFindings = await api(`/api/findings?${q}&limit=300`);
+  } catch (e) { state.chatFindings = []; }
+  renderFindings();
+}
+
+function findingSection(title, md) {
+  if (!md) return "";
+  return `<div class="finding-section"><h4>${esc(title)}</h4><div class="report">${mdToHtml(md)}</div></div>`;
+}
+
+function openFindingModal(f) {
+  state.findingCurrent = f;
+  const body = $("#findingBody");
+  if (!body) return;
+  const sev = String(f.severity || "info").toLowerCase();
+  body.innerHTML = `
+    <div class="finding-head"><span class="sev-badge sev-${esc(sev)}">${esc(sev)}</span><h3 class="finding-modal-title">${esc(f.title || "")}</h3></div>
+    <div class="finding-meta">
+      <span><b>Severity:</b> ${esc(sev.toUpperCase())}</span>
+      ${f.cwe ? `<span><b>CWE:</b> ${esc(f.cwe)}</span>` : ""}
+      ${f.cvss ? `<span><b>CVSS:</b> ${esc(f.cvss)}</span>` : ""}
+      ${f.category ? `<span><b>Category:</b> ${esc(f.category)}</span>` : ""}
+      ${f.tool ? `<span><b>Found by:</b> ${esc(f.tool)}</span>` : ""}
+    </div>
+    <div class="finding-meta">
+      ${f.target ? `<span><b>Target:</b> ${esc(f.target)}</span>` : ""}
+      ${f.location ? `<span><b>Location:</b> <code>${esc(f.location)}</code></span>` : ""}
+    </div>
+    ${findingSection("What is it?", f.description || "No description recorded.")}
+    ${f.evidence ? `<div class="finding-section"><h4>Evidence</h4><pre class="terminal short">${esc(f.evidence)}</pre></div>` : ""}
+    ${findingSection("How to use it (reproduce / verify)", f.how_to_use || "No verification steps recorded.")}
+    ${findingSection("What a hacker can do with this", f.impact || "No impact recorded.")}
+    ${findingSection("How to fix it", f.remediation || "No remediation recorded.")}
+    <div class="finding-section">
+      <div class="row-between"><h4>AI deep explanation</h4><button class="btn ghost" id="findingExplain">${f.ai_explain ? "Re-run AI explanation" : "Explain with AI"}</button></div>
+      <div id="findingExplainOut">${f.ai_explain ? `<div class="report">${mdToHtml(f.ai_explain)}</div>` : `<div class="muted small">Ask the AI to explain this finding for your exact target: what it is, how to verify it, attack scenarios and the fix.</div>`}</div>
+    </div>`;
+  $("#findingModal").classList.remove("hidden");
+  const box = body.closest(".modal-box");
+  if (box) box.scrollTop = 0;
+  const btn = $("#findingExplain");
+  if (btn) btn.onclick = () => explainFinding(f.id);
+}
+
+async function openFinding(fid) {
+  let f = (state.chatFindings || []).find((x) => x.id === fid);
+  if (!f) {
+    try { f = await api(`/api/findings/${fid}`); } catch (e) { return; }
+  }
+  openFindingModal(f);
+}
+
+function closeFinding() {
+  const m = $("#findingModal");
+  if (m) m.classList.add("hidden");
+  state.findingCurrent = null;
+}
+
+async function explainFinding(fid) {
+  const out = $("#findingExplainOut");
+  const btn = $("#findingExplain");
+  if (btn) btn.disabled = true;
+  if (out) out.innerHTML = `<div class="muted small"><span class="spinner small"></span> AI is reading the finding...</div>`;
+  try {
+    const r = await api(`/api/findings/${fid}/explain`, { method: "POST", body: {} });
+    const f = (state.chatFindings || []).find((x) => x.id === fid);
+    if (f) f.ai_explain = r.explain;
+    if (out) out.innerHTML = `<div class="report">${mdToHtml(r.explain || "")}</div>`;
+  } catch (e) {
+    if (out) out.innerHTML = `<div class="muted" style="color:var(--yellow)">${esc(e.message)}</div>`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function analyzeCurrentRun() {
+  const info = state.lastToolRun;
+  const out = ($("#runOutput").textContent || "").trim();
+  if (!info || !out) return;
+  closeRunWindow();
+  state.chatSkipLoad = true;
+  state.chatSessionId = null;
+  switchTab("assistant");
+  await newChat();
+  const msg = `Analyze the result of this ${info.tool.toUpperCase()} run for an authorized security engagement. Explain what the output means, list the key findings, assess the risk, and give the exact next steps (including which HOMAND tool to use next).`;
+  const excerpt = out.length > 8000 ? out.slice(0, 8000) : out;
+  sendChat(msg, { tool: info.tool, params: info.params || {}, output: excerpt });
+}
+
 /* ---------------- settings ---------------- */
 async function loadSettings() {
   const s = await api("/api/settings");
@@ -1880,17 +2382,22 @@ async function loadSettings() {
   $("#setOrModel").value = s.openrouter_model || "";
   $("#setDs").value = s.deepseek_api_key || "";
   $("#setDsModel").value = s.deepseek_model || "";
+  $("#setOllamaUrl").value = s.ollama_base_url || "http://127.0.0.1:11434";
+  $("#setOllamaModel").value = s.ollama_model || "";
   $("#setHibp").value = s.hibp_api_key || "";
   $("#setLiCookie").value = s.linkedin_cookie || "";
   $("#setCountry").value = s.phone_default_country || "";
   $("#setTimeout").value = s.http_timeout || 12;
   $("#setThreads").value = s.max_threads || 24;
+  const pcToggle = $("#setPcControl");
+  if (pcToggle) pcToggle.checked = s.pc_control_enabled !== false;
   try {
     const c = await api("/api/consent");
     $("#legalName").value = c.legal_name || "";
     $("#gateName").value = c.legal_name || "";
   } catch (e) {}
   refreshAiStatus();
+  refreshLocalAiStatus();
 }
 
 async function saveSettings() {
@@ -1905,11 +2412,14 @@ async function saveSettings() {
       openrouter_model: $("#setOrModel").value.trim(),
       deepseek_api_key: $("#setDs").value.trim(),
       deepseek_model: $("#setDsModel").value.trim(),
+      ollama_base_url: $("#setOllamaUrl").value.trim(),
+      ollama_model: $("#setOllamaModel").value.trim(),
       hibp_api_key: $("#setHibp").value.trim(),
       linkedin_cookie: $("#setLiCookie").value.trim(),
       phone_default_country: $("#setCountry").value.trim().toUpperCase(),
       http_timeout: parseInt($("#setTimeout").value, 10),
       max_threads: parseInt($("#setThreads").value, 10),
+      pc_control_enabled: !!($("#setPcControl") || {}).checked,
     };
     const r = await api("/api/settings", { method: "POST", body });
     if (r.ai_error) {
@@ -1920,6 +2430,7 @@ async function saveSettings() {
       $("#setStatus").style.color = r.model_available ? "var(--green)" : "var(--yellow)";
     }
     refreshAiStatus();
+    refreshLocalAiStatus();
   } catch (e) { $("#setStatus").textContent = "Error: " + e.message; }
 }
 
@@ -1934,12 +2445,26 @@ async function refreshAiStatus() {
     } else if (used && used.provider) {
       el.innerHTML = `<span class="dot green"></span>AI: ${used.provider} (${used.model})`;
       el.title = "Last successful AI call used this provider";
-    } else if (s.gemini_api_key || s.groq_api_key || s.openrouter_api_key || s.deepseek_api_key) {
-      el.innerHTML = `<span class="dot yellow"></span>AI: key configured, not yet used`;
+    } else if ((s.local_ai && s.local_ai.up) || s.gemini_api_key || s.groq_api_key || s.openrouter_api_key || s.deepseek_api_key) {
+      el.innerHTML = `<span class="dot yellow"></span>AI: configured, not used yet`;
     } else {
-      el.innerHTML = `<span class="dot gray"></span>AI offline (no key)`;
+      el.innerHTML = `<span class="dot gray"></span>AI offline (no local AI / key)`;
     }
   } catch (e) { el.innerHTML = `<span class="dot gray"></span>AI offline`; }
+}
+
+async function refreshLocalAiStatus() {
+  const el = $("#localAiStatus");
+  if (!el) return;
+  try {
+    const s = await api("/api/settings");
+    const loc = s.local_ai || {};
+    if (loc.up) {
+      el.innerHTML = `<span class="dot green" style="display:inline-block;margin-right:6px"></span>Local AI is running. Models: ${esc((loc.models || []).join(", ") || "none pulled yet - run ollama pull qwen2.5:7b")}`;
+    } else {
+      el.innerHTML = `<span class="dot gray" style="display:inline-block;margin-right:6px"></span>Local AI is not reachable. Start Ollama (<code>ollama serve</code>) and pull a model (<code>ollama pull qwen2.5:7b</code>).`;
+    }
+  } catch (e) { el.textContent = ""; }
 }
 
 /* ---------------- boot ---------------- */
@@ -1968,6 +2493,32 @@ function wireEvents() {
   const _tx = $("#toolClose");
   if (_tx) _tx.addEventListener("click", closeRunWindow);
   $("#setSave").addEventListener("click", saveSettings);
+  const chatSendBtn = $("#chatSend");
+  if (chatSendBtn) chatSendBtn.addEventListener("click", () => {
+    const input = $("#chatInput");
+    const v = input.value;
+    if (!v.trim()) return;
+    input.value = "";
+    submitChat(v);
+  });
+  const chatStopBtn = $("#chatStop");
+  if (chatStopBtn) chatStopBtn.addEventListener("click", stopAgent);
+  const chatInputEl = $("#chatInput");
+  if (chatInputEl) chatInputEl.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#chatSend").click(); }
+  });
+  const chatNewBtn = $("#chatNew");
+  if (chatNewBtn) chatNewBtn.addEventListener("click", newChat);
+  const chatDeleteBtn = $("#chatDelete");
+  if (chatDeleteBtn) chatDeleteBtn.addEventListener("click", deleteChat);
+  const chatSessionsSel = $("#chatSessions");
+  if (chatSessionsSel) chatSessionsSel.addEventListener("change", (e) => {
+    const id = e.target.value ? parseInt(e.target.value, 10) : 0;
+    openChatSession(id);
+  });
+  $$("#chatQuick .chip").forEach((b) => b.addEventListener("click", () => submitChat(b.dataset.prompt)));
+  const runAnalyzeBtn = $("#runAnalyze");
+  if (runAnalyzeBtn) runAnalyzeBtn.addEventListener("click", analyzeCurrentRun);
   $("#acceptConsent").addEventListener("click", acceptConsent);
   $("#revokeConsent").addEventListener("click", revokeConsent);
   $("#gateAccept").addEventListener("click", acceptConsent);
@@ -1978,6 +2529,10 @@ function wireEvents() {
   $("#evRefresh").addEventListener("click", loadEvidence);
   $("#evDeleteAll").addEventListener("click", deleteAllScans);
   initPickerModal();
+  const fClose = $("#findingClose");
+  if (fClose) fClose.addEventListener("click", closeFinding);
+  const fModal = $("#findingModal");
+  if (fModal) fModal.addEventListener("click", (e) => { if (e.target.id === "findingModal") closeFinding(); });
 }
 
 async function boot() {

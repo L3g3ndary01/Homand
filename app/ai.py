@@ -1,13 +1,15 @@
-"""AI analysis engine with automatic free-provider fallback.
+"""AI analysis engine with automatic provider fallback.
 
-Providers (all free tiers):
+Providers:
+  - Ollama / local OpenAI-compatible server (free, private, runs on your machine)
   - Gemini  (google.genai SDK, AI Studio key)
   - Groq    (OpenAI-compatible REST, free tier, Llama/Qwen models)
   - OpenRouter (OpenAI-compatible REST, ``:free`` community models)
   - DeepSeek (OpenAI-compatible REST)
 
-``ai_provider`` in config selects the preferred provider; ``auto`` tries them in
-order until one succeeds, so a quota-exhausted provider never breaks a scan.
+``ai_provider`` in config selects the preferred provider; ``auto`` tries the
+local Ollama server first, then the free cloud providers in order, until one
+succeeds. A quota-exhausted or offline provider never breaks a request.
 """
 import concurrent.futures
 import json
@@ -25,14 +27,57 @@ except Exception:  # noqa
 
 _RETRYABLE = {429, 500, 503}
 
-# Hard wall-clock budget for one AI call (SDK / REST alike). A slow network must
-# never stall a whole deep-dive scan.
+# Hard wall-clock budget for one cloud AI call (SDK / REST alike). A slow network
+# must never stall a whole deep-dive scan.
 _AI_CALL_TIMEOUT = 25
+# Local models can take longer on CPU, so they get their own budget.
+_LOCAL_TIMEOUT = 150
 _executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
 
 _GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 _OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 _DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
+DEFAULT_LOCAL_URL = "http://127.0.0.1:11434"
+
+
+def _normalize_base(url):
+    base = str(url or DEFAULT_LOCAL_URL).strip() or DEFAULT_LOCAL_URL
+    if not base.startswith(("http://", "https://")):
+        base = "http://" + base
+    return base.rstrip("/")
+
+
+def local_chat_url(base_url):
+    """OpenAI-compatible chat endpoint for Ollama / LM Studio / llama.cpp."""
+    base = _normalize_base(base_url)
+    if base.endswith("/v1"):
+        return base + "/chat/completions"
+    return base + "/v1/chat/completions"
+
+
+def probe_local(base_url, api_key="", timeout=1.5):
+    """Check whether a local Ollama-compatible server is reachable.
+
+    Returns {"up": bool, "models": [names], "error": str}. Never raises.
+    """
+    import httpx
+
+    base = _normalize_base(base_url)
+    if base.endswith("/v1"):
+        base = base[:-3]
+    out = {"up": False, "models": [], "error": ""}
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    try:
+        resp = httpx.get(base + "/api/tags", headers=headers, timeout=timeout)
+        if resp.status_code >= 400:
+            out["error"] = f"HTTP {resp.status_code}"
+            return out
+        data = resp.json()
+        out["models"] = [str(m.get("name") or "") for m in data.get("models", []) if m.get("name")]
+        out["up"] = True
+    except Exception as e:  # noqa
+        out["error"] = str(e)[:160]
+    return out
 
 
 def _call_gemini(client, model_name, contents, gen_config, timeout=_AI_CALL_TIMEOUT):
@@ -49,7 +94,7 @@ def _call_gemini(client, model_name, contents, gen_config, timeout=_AI_CALL_TIME
 
 
 def _call_openai_compat(url, api_key, model, system, user, json_mode, timeout):
-    """Call any OpenAI-compatible endpoint (Groq / OpenRouter / DeepSeek)."""
+    """Call any OpenAI-compatible endpoint (Ollama / Groq / OpenRouter / DeepSeek)."""
     import httpx
 
     messages = []
@@ -104,8 +149,14 @@ class AIEngine:
         self.openrouter_model = self.cfg.get("openrouter_model", "qwen/qwen-2.5-72b-instruct:free")
         self.deepseek_key = self.cfg.get("deepseek_api_key", "")
         self.deepseek_model = self.cfg.get("deepseek_model", "deepseek-chat")
+        self.ollama_base = self.cfg.get("ollama_base_url") or DEFAULT_LOCAL_URL
+        self.ollama_model = str(self.cfg.get("ollama_model") or "").strip()
+        self.ollama_key = self.cfg.get("ollama_api_key", "") or "ollama"
         self.preferred = str(self.cfg.get("ai_provider") or "auto").lower()
-        self.available = bool(self.api_key or self.groq_key or self.openrouter_key or self.deepseek_key)
+        self.available = bool(
+            self.ollama_model or self.api_key or self.groq_key
+            or self.openrouter_key or self.deepseek_key
+        )
         self.error = None
         self.last_provider = ""
         self.last_model = ""
@@ -116,12 +167,14 @@ class AIEngine:
                 self.error = str(e)
 
     def _provider_order(self):
-        order = ["gemini", "groq", "openrouter", "deepseek"]
+        order = ["ollama", "gemini", "groq", "openrouter", "deepseek"]
         if self.preferred and self.preferred != "auto" and self.preferred in order:
             order = [self.preferred] + [p for p in order if p != self.preferred]
         return order
 
     def _key_and_model(self, provider):
+        if provider == "ollama":
+            return self.ollama_key, self.ollama_model
         if provider == "gemini":
             return self.api_key, self.model_name
         if provider == "groq":
@@ -132,15 +185,22 @@ class AIEngine:
             return self.deepseek_key, self.deepseek_model
         return None, None
 
-    def _call(self, provider, system, user, json_mode):
+    def _call(self, provider, system, user, json_mode, timeout=None):
         key, model = self._key_and_model(provider)
+        if provider == "ollama":
+            if json_mode:
+                system = (system or "") + "\nReturn ONLY valid JSON. No markdown, no commentary."
+            return _call_openai_compat(
+                local_chat_url(self.ollama_base), key, model, system, user, False,
+                timeout or _LOCAL_TIMEOUT,
+            )
         if provider == "gemini":
             config = {"temperature": 0.2}
             if json_mode:
                 config["response_mime_type"] = "application/json"
             gen_config = _types.GenerateContentConfig(**config)
             contents = [system, user] if system else [user]
-            return _call_gemini(self._client, model, contents, gen_config).text
+            return _call_gemini(self._client, model, contents, gen_config, _AI_CALL_TIMEOUT).text
         if provider == "groq":
             return _call_openai_compat(_GROQ_URL, key, model, system, user, json_mode, _AI_CALL_TIMEOUT)
         if provider == "openrouter":
@@ -149,18 +209,21 @@ class AIEngine:
             return _call_openai_compat(_DEEPSEEK_URL, key, model, system, user, json_mode, _AI_CALL_TIMEOUT)
         raise RuntimeError(f"unknown provider {provider}")
 
-    def generate(self, system_prompt, user_prompt, json_mode=False):
+    def generate(self, system_prompt, user_prompt, json_mode=False, timeout=None):
         if not self.available:
             return None
         last_err = None
         tried = []
         for provider in self._provider_order():
             key, model = self._key_and_model(provider)
-            if not key:
+            if not key or (provider == "ollama" and not model):
                 continue
+            if provider == "gemini" and not (_HAVE_SDK and self.api_key):
+                if not self.api_key:
+                    continue
             tried.append(f"{provider} ({model})")
             try:
-                text = self._call(provider, system_prompt, user_prompt, json_mode)
+                text = self._call(provider, system_prompt, user_prompt, json_mode, timeout)
                 if text:
                     self.last_provider = provider
                     self.last_model = model

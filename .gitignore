@@ -7,6 +7,9 @@ data/reports/
 data/evidence/
 data/sqlmap_out/
 data/uploads/
+data/logs/
+data/webview/
+data/downloads/
 config.json
 .env
 .venv/
@@ -15,6 +18,8 @@ config.json
 hydra.restore
 *.restore
 bin/
+build/
+dist/
 
 # OS junk
 .DS_Store

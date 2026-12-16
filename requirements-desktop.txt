@@ -1,0 +1,9 @@
+# Desktop window (HOMAND.exe): native Windows window using Microsoft Edge WebView2.
+# Install pywebview itself with:  pip install "pywebview>=6.2,<7"
+# (pywebview lists proxy_tools, which has no wheel on PyPI; scripts/build_windows.sh
+# installs pywebview with --no-deps and copies proxy_tools into the bundle itself.)
+pythonnet>=3.0
+clr_loader>=0.3
+bottle>=0.13
+typing_extensions
+cffi>=1.17

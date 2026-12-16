@@ -66,6 +66,44 @@ def init_db():
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS chat_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT,
+            created_at TEXT,
+            updated_at TEXT
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS chat_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER,
+            role TEXT,
+            content TEXT,
+            actions TEXT,
+            created_at TEXT
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS findings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id TEXT,
+            session_id INTEGER,
+            target TEXT,
+            title TEXT,
+            severity TEXT,
+            category TEXT,
+            location TEXT,
+            created_at TEXT,
+            data TEXT
+        )
+        """
+    )
     conn.commit()
     conn.close()
 
@@ -223,3 +261,163 @@ def stats():
     wl = conn.execute("SELECT COUNT(*) c FROM wordlists").fetchone()["c"]
     conn.close()
     return {"scans": scans, "identities": identities, "tools": tools, "wordlists": wl}
+
+
+# ---------------------------------------------------------------- assistant chats
+def create_chat_session(title="New chat"):
+    conn = get_conn()
+    now = _now()
+    cur = conn.execute(
+        "INSERT INTO chat_sessions (title, created_at, updated_at) VALUES (?,?,?)",
+        (title or "New chat", now, now),
+    )
+    conn.commit()
+    sid = cur.lastrowid
+    conn.close()
+    return sid
+
+
+def list_chat_sessions(limit=60):
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT s.id, s.title, s.created_at, s.updated_at, "
+        "(SELECT COUNT(*) FROM chat_messages m WHERE m.session_id = s.id) AS message_count "
+        "FROM chat_sessions s ORDER BY s.updated_at DESC, s.id DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def get_chat_session(session_id):
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM chat_sessions WHERE id=?", (session_id,)).fetchone()
+    if not row:
+        conn.close()
+        return None
+    msgs = conn.execute(
+        "SELECT id, role, content, actions, created_at FROM chat_messages "
+        "WHERE session_id=? ORDER BY id ASC",
+        (session_id,),
+    ).fetchall()
+    conn.close()
+    session = dict(row)
+    out_msgs = []
+    for m in msgs:
+        d = dict(m)
+        try:
+            d["actions"] = json.loads(d.get("actions") or "[]")
+        except Exception:  # noqa
+            d["actions"] = []
+        out_msgs.append(d)
+    session["messages"] = out_msgs
+    return session
+
+
+def insert_chat_message(session_id, role, content, actions=None):
+    conn = get_conn()
+    now = _now()
+    cur = conn.execute(
+        "INSERT INTO chat_messages (session_id, role, content, actions, created_at) VALUES (?,?,?,?,?)",
+        (session_id, role, content or "", json.dumps(actions or [], ensure_ascii=False), now),
+    )
+    conn.execute("UPDATE chat_sessions SET updated_at=? WHERE id=?", (now, session_id))
+    conn.commit()
+    mid = cur.lastrowid
+    conn.close()
+    return mid
+
+
+def delete_chat_session(session_id):
+    conn = get_conn()
+    conn.execute("DELETE FROM chat_messages WHERE session_id=?", (session_id,))
+    conn.execute("DELETE FROM findings WHERE session_id=?", (session_id,))
+    conn.execute("DELETE FROM chat_sessions WHERE id=?", (session_id,))
+    conn.commit()
+    conn.close()
+
+
+def chat_stats():
+    conn = get_conn()
+    sessions = conn.execute("SELECT COUNT(*) c FROM chat_sessions").fetchone()["c"]
+    messages = conn.execute("SELECT COUNT(*) c FROM chat_messages").fetchone()["c"]
+    conn.close()
+    return {"sessions": sessions, "messages": messages}
+
+
+# ---------------------------------------------------------------- findings
+def _finding_row(row):
+    d = {}
+    try:
+        d = json.loads(row["data"] or "{}")
+    except Exception:  # noqa
+        d = {}
+    d.update({"id": row["id"], "job_id": row["job_id"], "session_id": row["session_id"],
+              "target": row["target"], "title": row["title"], "severity": row["severity"],
+              "category": row["category"], "location": row["location"],
+              "created_at": row["created_at"]})
+    return d
+
+
+def insert_finding(job_id, session_id, finding) -> int:
+    conn = get_conn()
+    cur = conn.execute(
+        "INSERT INTO findings (job_id, session_id, target, title, severity, category, location, created_at, data) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        (job_id, session_id, finding.get("target", ""), finding.get("title", ""),
+         finding.get("severity", "info"), finding.get("category", ""),
+         finding.get("location", ""), _now(), json.dumps(finding, ensure_ascii=False)),
+    )
+    conn.commit()
+    fid = cur.lastrowid
+    conn.close()
+    return fid
+
+
+def list_findings(session_id=None, limit=200):
+    """List findings. session_id: int -> that session; 'none' -> unscoped; None -> all."""
+    conn = get_conn()
+    limit = max(1, min(500, int(limit or 200)))
+    if session_id == "none":
+        rows = conn.execute("SELECT * FROM findings WHERE session_id IS NULL ORDER BY id ASC LIMIT ?", (limit,)).fetchall()
+    elif session_id is not None:
+        rows = conn.execute("SELECT * FROM findings WHERE session_id=? ORDER BY id ASC LIMIT ?", (int(session_id), limit)).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM findings ORDER BY id ASC LIMIT ?", (limit,)).fetchall()
+    conn.close()
+    return [_finding_row(r) for r in rows]
+
+
+def get_finding(fid):
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM findings WHERE id=?", (fid,)).fetchone()
+    conn.close()
+    return _finding_row(row) if row else None
+
+
+def update_finding_data(fid, finding):
+    conn = get_conn()
+    conn.execute("UPDATE findings SET data=? WHERE id=?", (json.dumps(finding, ensure_ascii=False), fid))
+    conn.commit()
+    conn.close()
+
+
+def delete_finding(fid):
+    conn = get_conn()
+    conn.execute("DELETE FROM findings WHERE id=?", (fid,))
+    conn.commit()
+    conn.close()
+
+
+def delete_session_findings(session_id):
+    conn = get_conn()
+    conn.execute("DELETE FROM findings WHERE session_id=?", (session_id,))
+    conn.commit()
+    conn.close()
+
+
+def finding_stats():
+    conn = get_conn()
+    rows = conn.execute("SELECT severity, COUNT(*) c FROM findings GROUP BY severity").fetchall()
+    conn.close()
+    return {r["severity"]: r["c"] for r in rows}

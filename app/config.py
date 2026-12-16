@@ -24,6 +24,9 @@ DEFAULTS = {
     "openrouter_model": "qwen/qwen-2.5-72b-instruct:free",
     "deepseek_api_key": "",
     "deepseek_model": "deepseek-chat",
+    "ollama_base_url": "http://127.0.0.1:11434",
+    "ollama_model": "qwen2.5:7b",
+    "ollama_api_key": "",
     "hibp_api_key": "",
     "linkedin_cookie": "",
     "http_timeout": 12,
@@ -31,6 +34,7 @@ DEFAULTS = {
     "phone_default_country": "QA",
     "consent_accepted": False,
     "legal_name": "",
+    "pc_control_enabled": True,
 }
 
 

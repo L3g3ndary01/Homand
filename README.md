@@ -20,8 +20,14 @@ HOMAND solves that with **one dashboard**:
   confidence score, so you can confirm *who* the person is before digging deeper.
 - **Deep dive & report** — confirm the target and HOMAND collects profile data and photos,
   then writes a full digital-footprint report (Markdown + JSON).
+- **AI Assistant (HOMAND Copilot)** — ask anything about hacking, security testing,
+  methodology or the HOMAND tools. It answers with professional structure (PTES, OWASP
+  WSTG, MITRE ATT&CK, NIST SP 800-115), keeps saved conversations, and can pre-fill the
+  right tool with settings for you to review and run.
 - **18 security tools** — network scanning, web attacks, password breaking and offensive
-  utilities, all running in parallel in the background.
+  utilities, all running in parallel in the background. Each tool card shows its
+  methodology phase and risk level, and any finished run can be sent to the AI for
+  analysis and next steps.
 - **Live output** — results stream to the browser over WebSockets; everything is saved as
   evidence automatically.
 
@@ -41,7 +47,7 @@ HOMAND solves that with **one dashboard**:
    Reddit, Chess.com, Mastodon, Keybase...), downloads profile photos, and writes a
    Markdown + JSON digital-footprint report.
 
-### Security Tools (18)
+### Security Tools (21)
 - **Nmap** — port / network scanning (presets: quick, intense, OS+version, full TCP, SYN).
 - **Masscan** — ultra-fast TCP port scanner (needs root).
 - **Nikto** — web-server scanner for outdated software, risky files and misconfigs.
@@ -49,6 +55,26 @@ HOMAND solves that with **one dashboard**:
 - **Passive Recon** — whois, DNS, crt.sh subdomain discovery, HTTP fingerprinting.
 - **SQLMap** — automated SQL-injection detection/exploitation.
 - **Ffuf** — web & subdomain fuzzing (FUZZ keyword, wordlists, extensions, recursion).
+- **PC Control** — let the agent open apps, files, folders and links on the computer where
+  HOMAND runs, inspect system info / folders / processes, and run local commands behind a
+  safety block-list (no destructive deletes, formatting, shutdown, privilege elevation,
+  registry deletion or piped shell installs), a timeout and a clear audit log. Can be
+  switched off in Settings (**Allow PC control**). Use it on your own desktop only and do
+  not expose an instance with PC control enabled to the Internet.
+- **Web Vulnerability Hunter (webhunt)** — maps an authorized website and reports
+  real weaknesses live: missing security headers, cookie flags, TLS/HTTPS problems,
+  exposed sensitive files (`.git`, `.env`, backups, logs, API docs), robots.txt hints,
+  directory listing, HTML comment leaks, JS secrets, form CSRF/HTTP issues, reflected
+  XSS, error-based SQLi, open redirect, CORS, risky HTTP methods. It also finds the
+  downloadable app packages on the site (`.apk`, `.exe`, `.msi`, `.dmg`, `.ipa`, ...)
+  and, with `download_apps=true`, downloads and analyzes each one automatically.
+- **App Binary Analyzer (appscan)** — download or open an app package and analyze it
+  natively (no external tools needed): Android APK (binary manifest parsing:
+  debuggable, allowBackup, cleartext traffic, exported components, dangerous
+  permissions, hardcoded secrets, WebView JS bridge, weak crypto, signature scheme),
+  Windows PE/EXE (ASLR/DEP/CFG flags, packing/entropy, suspicious imported APIs,
+  embedded commands/secrets, EICAR test string), ELF (PIE, executable stack, RELRO),
+  Mach-O and generic files.
 - **Web Vuln Scanner** — non-destructive professional probe: XSS, SQLi, SSTI, CMDi,
   traversal, CORS, HTTP methods + AI analysis.
 - **Web Load Tester** — HTTP stress / DoS tester with rate-limit-bypass testing.
@@ -71,6 +97,14 @@ Generated (Cupp/Crunch), uploaded (rockyou, directory lists...) and the built-in
 subdomains list are managed in the **Wordlists** tab and feed directly into Ffuf, Hydra
 and the WPA cracker.
 
+### AI Autopilot + Live Findings
+Give the AI Assistant a website or app. Autopilot plans the work, runs the HOMAND tools
+itself (webhunt -> appscan -> deeper checks), reads the real output and repeats until the
+goal is done. Every confirmed weakness is stored as a **finding** and appears in the
+**Findings** panel in real time while the hunt is running. Click any finding to see what
+it is, the evidence, how to use/reproduce it, what an attacker can do with it, how to fix
+it, and an optional AI deep explanation for your exact target.
+
 ### Evidence & Reports
 Every scan is saved with its photos and artifacts and can be reopened in one click.
 
@@ -82,7 +116,7 @@ Every scan is saved with its photos and artifacts and can be reopened in one cli
 |------------|------|
 | Frontend   | HTML5, CSS3, JavaScript (dark SPA), SVG |
 | Backend    | Python, FastAPI (REST + WebSockets) |
-| AI         | Google Gemini (`google-genai`) with Groq / OpenRouter / DeepSeek fallback |
+| AI         | Local AI via Ollama (OpenAI-compatible) first, then Gemini / Groq / OpenRouter / DeepSeek fallback |
 | Database   | SQLite |
 | Libraries  | httpx, beautifulsoup4, phonenumbers, python-whois, dnspython |
 
@@ -125,13 +159,29 @@ sudo dnf install -y nmap sqlmap ffuf hydra nikto masscan crunch whois
 
 ## Configuration
 
-Create a **free Gemini API key** at <https://aistudio.google.com/apikey> — optional but
-strongly recommended; it powers the AI grouping and report writer.
+### Option A — Local AI (free, private, strongest recommendation)
 
-You can also add keys for **Groq**, **OpenRouter**, **DeepSeek** (all free), plus a
-**Have I Been Pwned** key for breach reports and a **LinkedIn** session cookie for full
-profiles. The provider set in "Auto" mode falls back automatically when one quota is
-exhausted.
+1. Install [Ollama](https://ollama.com) and start it (it usually runs automatically).
+2. Pull a capable model:
+
+```bash
+ollama pull qwen2.5:7b      # strong general model, good on 8 GB RAM
+# or: ollama pull llama3.1:8b
+```
+
+3. Open **Settings → AI Provider**, choose **Local / Ollama** (or keep **Auto**), confirm
+the URL `http://127.0.0.1:11434` and the model name, then save.
+
+In **Auto** mode HOMAND tries the local Ollama server first. If it is offline, it falls
+back to the free cloud providers below. LM Studio and llama.cpp work too — enter their
+OpenAI-compatible base URL and model name.
+
+### Option B — Free cloud API keys
+
+Create a **free Gemini API key** at <https://aistudio.google.com/apikey>; it powers the
+assistant, Autopilot agent (plans, runs tools, reads output and repeats), AI grouping and report writer. You can also add keys for **Groq**,
+**OpenRouter**, **DeepSeek** (all free), plus a **Have I Been Pwned** key for breach
+reports and a **LinkedIn** session cookie for full profiles.
 
 Keys are stored in `config.json` (git-ignored) — never committed.
 
@@ -150,6 +200,47 @@ To use a different port:
 ```bash
 HOMAND_PORT=8081 python3 run.py
 ```
+
+### Quick start on Linux (launcher script)
+
+```bash
+bash scripts/install_linux.sh             # creates .venv and installs requirements
+# optional: also install the external security tools with sudo
+# bash scripts/install_linux.sh --with-system-tools
+./homand.sh                               # starts HOMAND and opens the browser
+```
+
+- `./homand.sh` works from any folder; it creates `.venv` automatically on the first run
+  and opens `http://127.0.0.1:8080/` in your browser (`HOMAND_OPEN_BROWSER=0 ./homand.sh`
+  on a headless Linux server, `HOMAND_PORT=8081 ./homand.sh` for another port).
+- External tools (Nmap, SQLMap, Ffuf, Hydra, Nikto, WPScan, Masscan, SearchSploit) are
+  optional: install them with your package manager and HOMAND finds them on `PATH`.
+  All native Python tools (Autopilot, webhunt, appscan, vulnscan, PC Control, ...) work
+  without them.
+
+### Windows desktop app (.exe package)
+
+`dist/HOMAND-Windows-x64.zip` is a self-contained Windows 10/11 x64 desktop package:
+`HOMAND.exe` launcher + bundled Python 3.12 (embeddable, win_amd64) + every Python
+library (including the desktop window stack) + the app. No Python install and no
+Internet needed on the Windows PC.
+
+1. Unzip the archive into a folder (for example `C:\HOMAND`).
+2. Double-click **HOMAND.exe** — a **native Windows desktop window** opens with the
+   HOMAND interface (Microsoft Edge WebView2). No console window and no browser open.
+   Close the window to stop HOMAND.
+3. The app needs the Microsoft Edge WebView2 Runtime (already included with
+   Windows 11 and current Windows 10).
+4. See `README-Windows.md` inside the package for details and troubleshooting.
+
+The desktop window is defined in `run_desktop.py` (pywebview + WebView2). It starts
+the same FastAPI engine on a private `127.0.0.1` port and stops it when the window
+closes. The browser mode above stays available for Linux/macOS and development.
+
+Rebuild the package from Linux with: `bash scripts/build_windows.sh`
+(downloads the Python embeddable zip + Windows wheels from PyPI, compiles the icon,
+manifest and version resources, and cross-compiles `HOMAND.exe` as a GUI executable
+with the Zig compiler).
 
 ---
 
@@ -171,7 +262,11 @@ homand/
 ├── app/
 │   ├── main.py            # FastAPI app, REST + WebSocket routes
 │   ├── tasks.py           # background job manager + streaming
-│   ├── ai.py              # Gemini engine (google.genai) + multi-provider fallback
+│   ├── assistant.py       # HOMAND Copilot chat engine (memory, tool actions)
+│   ├── agent.py           # Autopilot loop (plan -> run tool -> read output -> repeat)
+│   ├── findings.py        # finding store + live finding events (tool job + parents)
+│   ├── catalog.py         # professional methodology + tool catalog (phase / risk)
+│   ├── ai.py              # local Ollama + free cloud AI engine with fallback
 │   ├── db.py              # SQLite store (scans, wordlists, stats)
 │   ├── config.py          # config.json loader
 │   ├── modules/           # OSINT engines
@@ -181,12 +276,28 @@ homand/
 │   │   ├── identity.py    # two-phase scan orchestrator
 │   │   ├── verify.py      # Gemini identity grouping
 │   │   └── report.py      # report generation
-│   ├── tools/             # nmap / sqlmap / ffuf / hydra / wpa / cupp / crunch / ...
+│   ├── tools/             # nmap / sqlmap / ffuf / hydra / wpa / webhunt / appscan / pc / ...
+│   │   ├── pc_tool.py         # guarded local PC control (open apps/files/links, commands)
+│   │   ├── webhunt_tool.py    # website hunt + app downloader
+│   │   ├── appscan_tool.py    # APK / EXE / ELF / Mach-O analyzer
+│   │   └── secrets.py         # secret/URL patterns shared by both
 │   └── static/            # web UI (HTML/CSS/JS)
 ├── data/                  # runtime db, evidence, reports, wordlists (git-ignored)
 ├── wordlists/subdomains.txt
+├── scripts/
+│   ├── launcher.c         # HOMAND.exe (Windows GUI launcher, C, compiled by Zig cc)
+│   ├── homand.rc          # Windows icon, DPI manifest and version resources
+│   ├── homand.manifest    # DPI awareness + Windows 10/11 compatibility manifest
+│   ├── make_icon.py       # generates assets/homand.ico
+│   ├── build_windows.sh   # builds dist/HOMAND-Windows-x64.zip from Linux
+│   └── install_linux.sh   # Python environment (+ optional system tools) for Linux
+├── assets/homand.ico      # app icon (window + HOMAND.exe)
+├── requirements-desktop.txt  # desktop window dependencies (pywebview / WebView2)
+├── dist/HOMAND-Windows-x64.zip  # ready-to-run Windows desktop package
+├── homand.sh              # Linux/macOS launcher (auto .venv, opens browser)
 ├── config.json            # settings + API keys (git-ignored)
-└── run.py                 # launcher
+├── run.py                 # browser-mode entry point (port 8080, UTF-8)
+└── run_desktop.py         # desktop entry point (native window, no browser)
 ```
 
 ---

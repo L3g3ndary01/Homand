@@ -64,6 +64,8 @@ class TaskManager:
         if job:
             job["cancel"] = True
             self.emit(jid, {"type": "log", "text": "\n[!] Cancellation requested...\n"})
+            for child in list(job.get("children", []) or []):
+                self.cancel(child)
 
     def get_job(self, jid):
         job = self.jobs.get(jid)
@@ -77,9 +79,26 @@ class TaskManager:
     def _public(job):
         """Job dict safe to send over the API: never leaks secrets or internals."""
         out = dict(job)
-        out.pop("_sudo", None)
-        out.pop("cancel", None)
+        for k in ("_sudo", "cancel", "children", "_parent", "_findings", "_finding_keys", "_events"):
+            out.pop(k, None)
         return out
+
+    def ancestors(self, jid):
+        """[jid, parent, grandparent, ...] for linked child jobs."""
+        chain, seen, cur = [], set(), jid
+        while cur and cur not in seen:
+            seen.add(cur)
+            job = self.jobs.get(cur)
+            if job is None:
+                break
+            chain.append(cur)
+            cur = job.get("_parent")
+        return chain
+
+    def emit_tree(self, jid, data):
+        """Emit an event on a job and on every parent job (live in Autopilot)."""
+        for cid in self.ancestors(jid):
+            self.emit(cid, data)
 
     # ---------- streaming ----------
     def subscribe(self, channel, ws):
@@ -97,8 +116,8 @@ class TaskManager:
             job = self.jobs[channel]
             buf = job.setdefault("events", [])
             buf.append(data)
-            if len(buf) > 200:
-                del buf[: len(buf) - 200]
+            if len(buf) > 800:
+                del buf[: len(buf) - 800]
         if _LOOP is None:
             return
         with self._lock:
@@ -117,6 +136,25 @@ class TaskManager:
             if len(buf) > 4000:
                 del buf[: len(buf) - 4000]
         self.emit(jid, {"type": "log", "text": text})
+        # Let an Autopilot job show child tool output live. These lightweight
+        # events go only to ancestor jobs, not to this job's own buffer.
+        for cid in self.ancestors(jid)[1:]:
+            cjob = self.jobs.get(cid)
+            if cjob is None:
+                continue
+            ev = {"type": "task_log", "text": text}
+            buf = cjob.setdefault("events", [])
+            buf.append(ev)
+            if len(buf) > 800:
+                del buf[: len(buf) - 800]
+            if _LOOP is not None:
+                with self._lock:
+                    subs = list(self._subs.get(cid, set()))
+                for ws in subs:
+                    try:
+                        asyncio.run_coroutine_threadsafe(ws.send_json(ev), _LOOP)
+                    except Exception:
+                        pass
 
     def step(self, jid, text):
         job = self.jobs.get(jid)

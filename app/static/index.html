@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Homand &mdash; OSINT Intelligence Platform</title>
-<link rel="stylesheet" href="/static/css/style.css?v=13">
+<link rel="stylesheet" href="/static/css/style.css?v=17">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%230a0e17'/><circle cx='16' cy='16' r='10' fill='none' stroke='%2322d3ee' stroke-width='2'/><circle cx='16' cy='16' r='4' fill='%2334d399'/></svg>">
 </head>
 <body>
@@ -19,6 +19,7 @@
     </div>
     <nav class="nav">
       <button class="nav-item active" data-tab="dashboard"><span class="nav-ico">&#9632;</span>Dashboard</button>
+      <button class="nav-item" data-tab="assistant"><span class="nav-ico">&#10022;</span>AI Assistant</button>
       <button class="nav-item" data-tab="identity"><span class="nav-ico">&#9670;</span>Identity Search</button>
       <button class="nav-item" data-tab="tools"><span class="nav-ico">&#9998;</span>Security Tools</button>
       <button class="nav-item" data-tab="wordlists"><span class="nav-ico">&#9776;</span>Wordlists</button>
@@ -56,7 +57,7 @@
     <section id="tab-identity" class="tab">
       <div class="panel">
         <h3>Identity Search</h3>
-        <p class="muted">Enter a name, username, email or phone number. Homand will discover candidate accounts, use Gemini AI to group them by likely owner, and build a full digital-footprint report once you confirm the target.</p>
+        <p class="muted">Enter a name, username, email or phone number. Homand will discover candidate accounts, use AI to group them by likely owner, and build a full digital-footprint report once you confirm the target.</p>
         <div class="query-row">
           <select id="idMode" class="input select">
             <option value="auto">Auto-detect</option>
@@ -181,20 +182,82 @@
       </div>
     </section>
 
+    <!-- ==================== AI ASSISTANT ==================== -->
+    <section id="tab-assistant" class="tab">
+      <div class="panel">
+        <div class="row-between">
+          <div>
+            <h3>AI Assistant</h3>
+            <p class="muted small">Ask anything about hacking, security testing, methodology or HOMAND tools. The assistant uses local AI (Ollama) first, then free cloud providers. <b>Autopilot mode:</b> it plans, runs the HOMAND tools itself, reads the real output and keeps going until your goal is done. Give it a website: it hunts the site for vulnerabilities, downloads the .apk/.exe apps it finds, analyzes them too, digs deeper into every finding, and lists each vulnerability in the <b>Findings</b> panel below (click one to see what it is, how to use it and what an attacker can do with it). You can press Stop at any time.</p>
+          </div>
+          <div class="chat-tools">
+            <select id="chatSessions" class="input select" title="Saved conversations"><option value="">New chat</option></select>
+            <button id="chatNew" class="btn ghost">New</button>
+            <button id="chatDelete" class="btn danger">Delete</button>
+          </div>
+        </div>
+        <div id="chatMessages" class="chat-messages"></div>
+        <div id="chatQuick" class="chat-quick">
+          <button class="chip" data-prompt="Explain the PTES methodology phases and how HOMAND tools map to them.">PTES methodology</button>
+          <button class="chip" data-prompt="I have written authorization to test a web application. Build a step-by-step testing plan with HOMAND tools.">Plan an authorized web test</button>
+          <button class="chip" data-prompt="Give me a short decision guide: which HOMAND tool should I use for each common security task?">Which tool should I use?</button>
+          <button class="chip" data-prompt="How do I write professional rules of engagement and scope for an authorized penetration test?">Rules of engagement</button>
+          <button class="chip" data-prompt="Explain how to harden a Linux web server against the OWASP Top 10.">Defensive hardening</button>
+          <button class="chip" data-prompt="Show me my PC system information.">Show my PC info</button>
+        </div>
+        <div class="chat-mode-row">
+          <label class="agent-toggle">
+            <input type="checkbox" id="chatAutoMode" checked>
+            <span><b>Autopilot</b> - I run the HOMAND tools myself, read the output and repeat until your goal is done</span>
+          </label>
+          <label class="muted small agent-steps-label">Max steps
+            <input type="number" id="agentMaxSteps" class="input small-input" min="1" max="16" value="8">
+          </label>
+        </div>
+        <div class="chat-input-row">
+          <textarea id="chatInput" class="input" rows="2" placeholder="Tell HOMAND Copilot what you want to do... (Enter to send, Shift+Enter for a new line)" autocomplete="off"></textarea>
+          <button id="chatStop" class="btn danger hidden">Stop</button>
+          <button id="chatSend" class="btn primary">Send</button>
+        </div>
+        <div id="chatStatus" class="muted small"></div>
+      </div>
+      <div class="panel" id="findingsPanel">
+        <div class="row-between">
+          <h3>Findings <span class="muted small" id="findingsCount"></span></h3>
+          <span class="muted small">Live results. Click a finding to see what it is, how to use it, what an attacker can do with it and how to fix it.</span>
+        </div>
+        <div id="findingsList" class="findings-list">
+          <div class="muted small">No findings yet. Run the Autopilot on an authorized website or app - confirmed vulnerabilities appear here in real time.</div>
+        </div>
+      </div>
+    </section>
+
     <!-- ==================== SETTINGS ==================== -->
     <section id="tab-settings" class="tab">
       <div class="panel">
         <h3>Settings</h3>
         <label class="field">AI Provider
           <select id="setProvider" class="input">
-            <option value="auto">Auto (best available, with fallback)</option>
+            <option value="auto">Auto (local Ollama first, then free cloud fallback)</option>
+            <option value="ollama">Local / Ollama (free, private, on your machine)</option>
             <option value="gemini">Gemini (free tier)</option>
             <option value="groq">Groq (free tier)</option>
             <option value="openrouter">OpenRouter (free models)</option>
             <option value="deepseek">DeepSeek</option>
           </select>
         </label>
-        <p class="muted small">All providers are free. "Auto" tries them in order until one works, so a quota-exhausted provider never breaks your identity search. At least one API key below is required; the AI engine falls back to a built-in summary if none respond.</p>
+        <p class="muted small">All providers are free. "Auto" tries your local Ollama server first, then the cloud providers in order, so an offline or quota-exhausted provider never breaks a scan or chat. You need either a local model or one API key; without them the AI engine falls back to a built-in summary.</p>
+        <div class="panel inner">
+          <h4>Local AI (Ollama / LM Studio / llama.cpp) - free and private</h4>
+          <p class="muted small">Recommended. Install Ollama from ollama.com, then run <code>ollama pull qwen2.5:7b</code> (or <code>llama3.1:8b</code>). Keep Ollama running. In Auto mode HOMAND tries this local server first.</p>
+          <label class="field">Local server base URL
+            <input id="setOllamaUrl" class="input" value="http://127.0.0.1:11434" autocomplete="off">
+          </label>
+          <label class="field">Local model name
+            <input id="setOllamaModel" class="input" value="qwen2.5:7b" placeholder="qwen2.5:7b / llama3.1:8b / mistral" autocomplete="off">
+          </label>
+          <div id="localAiStatus" class="muted small"></div>
+        </div>
         <label class="field">Gemini API Key (free at aistudio.google.com)
           <input id="setGemini" type="password" class="input" placeholder="AIza..." autocomplete="off">
         </label>
@@ -239,6 +302,10 @@
             <input id="setThreads" type="number" class="input" min="1" max="60">
           </label>
         </div>
+        <label style="display:flex;gap:8px;align-items:flex-start;margin:12px 0;font-size:13px;cursor:pointer">
+          <input type="checkbox" id="setPcControl" style="width:16px;height:16px;margin-top:2px;accent-color:var(--accent)">
+          <span><b>Allow PC control</b> - HOMAND may open apps, files, folders and links on this computer and run guarded local commands (PC Control tool). Keep this off if other people can reach this HOMAND instance.</span>
+        </label>
         <button id="setSave" class="btn primary">Save Settings</button>
         <div id="setStatus" class="muted"></div>
       </div>
@@ -276,6 +343,7 @@
       <h3 id="runTitle">Running tool...</h3>
       <div>
         <button id="runEnd" class="btn danger big hidden">STOP ATTACK</button>
+        <button id="runAnalyze" class="btn ghost hidden">Analyze with AI</button>
         <button id="runCopy" class="btn ghost hidden">Copy</button>
         <button id="runCancel" class="btn danger">Cancel</button>
         <button id="runClose" class="btn ghost">Close</button>
@@ -323,6 +391,17 @@
   </div>
 </div>
 
+<!-- finding detail modal -->
+<div id="findingModal" class="overlay hidden">
+  <div class="modal-box finding-box">
+    <div class="row-between">
+      <h3>Finding details</h3>
+      <button class="btn ghost" id="findingClose">&#10005;</button>
+    </div>
+    <div id="findingBody"></div>
+  </div>
+</div>
+
 <!-- consent gate -->
 <div id="consentGate" class="overlay hidden">
   <div class="modal-box">
@@ -341,6 +420,6 @@
   </div>
 </div>
 
-<script src="/static/js/app.js?v=13"></script>
+<script src="/static/js/app.js?v=17"></script>
 </body>
 </html>
