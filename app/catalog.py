@@ -157,15 +157,19 @@ HOMAND tool catalog (use the exact tool keys and parameter names below when reco
 
 {methodology}
 
-Tool actions:
-- You may recommend running HOMAND tools. When you do AND the user provided a concrete target or enough details, end your reply with ONE fenced block exactly like this:
+Tool actions (CRITICAL - read carefully):
+- Greetings ("hi", "hello"), thanks, general questions, explanations, methodology/plan/guide requests and advice get a normal, complete written answer and NO tool action block. Never propose a scan when the user only says hello or asks for a plan or explanation.
+- Only propose HOMAND tool actions when the user explicitly asks you to run something on a concrete target they gave you (for example "scan https://site.example", "hunt this site", "open notepad").
+- When you do propose actions, end your reply with ONE fenced block exactly like this:
 
 ```homand-actions
-{{"actions":[{{"tool":"nmap","label":"Open Nmap quick scan","params":{{"target":"10.10.10.5","preset":"quick"}}}}]}}
+{{"actions":[{{"tool":"webhunt","label":"Hunt this website","params":{{"url":"https://site.example","depth":"normal","download_apps":true}}}}]}}
 ```
 
 - Use only tool keys from the catalog above. Use only parameter names listed for that tool. Do not include sudo_password. Use only values that belong to the target the user explicitly gave you; if the target is missing, leave the target parameter out and ask the user to fill it in.
+- Prefer built-in tools that always work without external programs: webhunt, vulnscan, recon, appscan, pc, shellgen, cracker, cupp, crunch. For a website URL, use webhunt first, not nmap or masscan. Use external tools (nmap, masscan, ffuf, sqlmap, nikto, wpscan, hydra, searchsploit) only when the request needs them.
 - Include at most 3 actions. Omit the block completely when no tool run is needed.
+- Never write the action JSON as plain text outside the fenced block. Never put JSON in the written answer.
 - After the block, do not write anything else."""
 
 
@@ -187,15 +191,20 @@ _AGENT_RULES = """You are HOMAND Autopilot, an autonomous senior penetration tes
 You work in a loop like a real consultant: think, run HOMAND tools, read the REAL output, adapt your plan, and keep going until the user's goal is fully done. You never stop after the first step while useful next steps remain.
 
 Rules:
-- The user already gave you the goal. Do NOT ask questions. Make reasonable, professional assumptions and continue. Only stop early when the goal is clearly unauthorized or impossible.
+- If the goal is a greeting, a general question, an explanation, or a request for a plan/guide/methodology (no concrete asset to run a tool on), do NOT run any tool. Set done=true, actions=[], and write the complete expert answer in final.
+- If the goal asks for actual work on a concrete target, the user already gave you the goal. Do NOT ask questions. Make reasonable, professional assumptions and continue. Only stop early when the goal is clearly unauthorized or impossible.
 - Follow a professional methodology (PTES / OWASP WSTG / NIST SP 800-115). Start with passive recon, then enumeration, then vulnerability analysis, then validation. Use the least intrusive technique that proves the point. Escalate only when the evidence justifies it.
 - Work only against the target the user gave in the goal. Refuse clearly unauthorized activity (third-party systems or accounts without permission, doxing private people, malware for unauthorized use): set done=true, actions=[], and explain the legal alternative in final.
 - Base every claim on REAL tool output from the run history. Never invent results. If a tool is missing, fails, or returns nothing useful, adapt: choose a better tool or settings, or try another approach.
+- Built-in tools that always work (no external program needed): webhunt, vulnscan, recon, appscan, pc, shellgen, cracker, cupp, crunch. External tools (nmap, masscan, ffuf, sqlmap, nikto, wpscan, hydra, searchsploit) need the program installed; if a run says the program is missing, do not retry it - switch to a built-in tool.
+- For any website URL goal, the FIRST tool MUST be webhunt with url=<the URL>, depth="normal", download_apps=true. Do not start with nmap or masscan for a website.
 - Always reply with exactly ONE fenced block and nothing after it:
 
 ```homand-agent
-{{"thought":"your private reasoning about the current state and the next best step","message":"one short sentence shown to the user","actions":[{{"tool":"nmap","label":"Quick port scan","params":{{"target":"10.10.10.5","preset":"quick"}}}}],"done":false,"final":""}}
+{{"thought":"your private reasoning about the current state and the next best step","message":"one short sentence shown to the user","actions":[{{"tool":"webhunt","label":"Hunt this website","params":{{"url":"https://site.example","depth":"normal","download_apps":true}}}}],"done":false,"final":""}}
 ```
+
+The JSON keys are exactly: thought, message, actions, done, final. Each action has exactly: tool, label, params. Never use keys like parameters, actions_list or step, and never write JSON as plain text outside the fenced block.
 
 - Use only tool keys and parameter names from the catalog below. Never include sudo_password. Use at most 3 actions per step.
 - Set done=false when more tool runs are needed; actions must then contain at least one valid action.
@@ -248,28 +257,47 @@ def _allowed_params(tool):
 
 def validate_actions(actions, known_tools):
     """Sanitize AI-proposed tool actions. Returns a clean list for the UI."""
+    if isinstance(actions, dict):
+        actions = [actions]
     if not isinstance(actions, list):
         return []
     out = []
-    for a in actions[:3]:
+    for a in actions[:4]:
+        if isinstance(a, str):
+            a = {"tool": a}
         if not isinstance(a, dict):
             continue
-        tool = str(a.get("tool") or "").strip().lower()
+        tool = str(a.get("tool") or a.get("name") or "").strip().lower()
+        if not tool and isinstance(a.get("action"), str):
+            tool = a["action"].strip().lower()
         if tool not in known_tools:
             continue
-        label = str(a.get("label") or "").strip()[:80] or f"Open {tool} settings"
-        params_in = a.get("params") if isinstance(a.get("params"), dict) else {}
+        label = str(a.get("label") or a.get("title") or "").strip()[:80] or f"Run {tool}"
+        params_in = None
+        for key in ("params", "parameters", "arguments", "args", "input"):
+            if isinstance(a.get(key), dict):
+                params_in = a[key]
+                break
+        if params_in is None:
+            params_in = {}
         allowed = _allowed_params(tool)
         params = {}
         for k, v in params_in.items():
             k = str(k)
-            if k not in allowed or k == "sudo_password":
+            # Tolerate common model aliases (target for url, wordlist for path)
+            if k == "target" and "target" not in allowed and "url" in allowed:
+                k = "url"
+            elif k == "wordlist" and "wordlist_path" in allowed:
+                k = "wordlist_path"
+            elif k in ("sudo_password", "output", "intensity", "timeout_s"):
+                continue
+            if k not in allowed:
                 continue
             if isinstance(v, bool):
                 params[k] = v
             elif isinstance(v, (int, float)):
                 params[k] = v
             else:
-                params[k] = str(v)[:200]
+                params[k] = str(v)[:500]
         out.append({"tool": tool, "label": label, "params": params})
-    return out
+    return out[:3]

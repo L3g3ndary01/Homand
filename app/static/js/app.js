@@ -2069,40 +2069,73 @@ async function sendChat(message, toolContext) {
   userEl.className = "chat-msg user";
   userEl.innerHTML = `<div class="chat-role">You</div>${esc(text)}`;
   box.appendChild(userEl);
-  box.insertAdjacentHTML("beforeend", `<div id="chatPending" class="chat-msg assistant pending"><div class="chat-role">HOMAND Copilot</div>Thinking...</div>`);
+  box.insertAdjacentHTML("beforeend", `<div id="chatPending" class="chat-msg assistant pending"><div class="chat-role">HOMAND Copilot</div><div class="report" id="chatStream"></div><div class="muted small" id="chatWorking">Thinking...</div></div>`);
   box.scrollTop = box.scrollHeight;
   setChatStatus("Waiting for the AI engine (local Ollama first, then free cloud providers)...");
+  let gotFinal = false;
   try {
     const body = { message: text };
     if (state.chatSessionId) body.session_id = state.chatSessionId;
     if (toolContext) body.tool_context = toolContext;
-    const r = await api("/api/assistant/chat", { method: "POST", body });
+    const r = await api("/api/assistant/chat/start", { method: "POST", body });
     state.chatSessionId = r.session_id;
-    const pending = $("#chatPending");
-    if (pending) {
-      pending.classList.remove("pending");
-      const who = r.provider ? ` · ${esc(r.provider)}${r.model ? " (" + esc(r.model) + ")" : ""}` : "";
-      pending.innerHTML = `<div class="chat-role">HOMAND Copilot${who}</div>
-        <div class="report">${mdToHtml(r.reply || "")}</div>${chatActionButtons(r.actions || [])}`;
-    }
-    box.scrollTop = box.scrollHeight;
-    if (r.ai_available) {
-      setChatStatus(r.provider ? `Answered by ${r.provider}${r.model ? " · " + r.model : ""}` : "", "var(--green)");
-    } else {
-      setChatStatus(r.error ? "AI unavailable: " + r.error : "AI unavailable - configure local Ollama or a free API key in Settings.", "var(--yellow)");
-    }
-    await loadChatSessions(state.chatSessionId);
-    if (r.provider) refreshAiStatus();
+    state.chatJob = r.job_id;
+    let streamed = "";
+    const onEvent = (ev) => {
+      if (ev.type === "chat_delta") {
+        streamed += ev.text || "";
+        const streamEl = $("#chatStream");
+        if (streamEl) {
+          const visible = streamed.replace(/```\s*homand[-_]?actions[\s\S]*$/i, "");
+          streamEl.innerHTML = mdToHtml(visible);
+        }
+        const work = $("#chatWorking");
+        if (work) work.textContent = "Writing...";
+        box.scrollTop = box.scrollHeight;
+      } else if (ev.type === "chat_final") {
+        gotFinal = true;
+        const pending = $("#chatPending");
+        if (pending) {
+          pending.classList.remove("pending");
+          const who = ev.provider ? ` · ${esc(ev.provider)}${ev.model ? " (" + esc(ev.model) + ")" : ""}` : "";
+          pending.innerHTML = `<div class="chat-role">HOMAND Copilot${who}</div>
+            <div class="report">${mdToHtml(ev.reply || "")}</div>${chatActionButtons(ev.actions || [])}`;
+        }
+        box.scrollTop = box.scrollHeight;
+        if (ev.ai_available) {
+          setChatStatus(ev.provider ? `Answered by ${ev.provider}${ev.model ? " · " + ev.model : ""}` : "", "var(--green)");
+        } else {
+          setChatStatus(ev.error ? "AI unavailable: " + ev.error : "AI unavailable - configure local Ollama or a free API key in Settings.", "var(--yellow)");
+        }
+        if (ev.provider) refreshAiStatus();
+      }
+    };
+    connectStream(r.job_id, onEvent, async (status) => {
+      state.chatJob = null;
+      state.chatSending = false;
+      if (sendBtn) sendBtn.disabled = false;
+      if (!gotFinal) {
+        const pending = $("#chatPending");
+        if (pending) {
+          pending.classList.remove("pending");
+          const work = $("#chatWorking");
+          if (work) work.textContent = status === "failed" ? "The AI request failed. Check the AI provider in Settings." : "";
+        }
+        if (status === "failed") setChatStatus("Request failed.", "var(--red)");
+      }
+      const sid = state.chatSessionId;
+      await loadChatSessions(sid);
+      if (sid && !state.chatSending) await openChatSession(sid);
+    });
   } catch (e) {
+    state.chatSending = false;
+    if (sendBtn) sendBtn.disabled = false;
     const pending = $("#chatPending");
     if (pending) {
       pending.classList.remove("pending");
       pending.innerHTML = `<div class="chat-role">HOMAND Copilot</div><div class="muted">Error: ${esc(e.message)}</div>`;
     }
     setChatStatus("Request failed: " + e.message, "var(--red)");
-  } finally {
-    state.chatSending = false;
-    if (sendBtn) sendBtn.disabled = false;
   }
 }
 
@@ -2142,13 +2175,32 @@ async function sendAgent(goal) {
   box.scrollTop = box.scrollHeight;
   setChatStatus("Autopilot is planning...");
   let actCounter = 0;
+  let liveFinal = "";
   const stepsEl = () => $("#agentSteps");
   const scrollBox = () => { box.scrollTop = box.scrollHeight; };
+  const dropThinking = (step) => {
+    const th = document.getElementById("think-" + step);
+    if (th) th.remove();
+  };
 
   const onEvent = (ev) => {
     const host = stepsEl();
     if (!host) return;
-    if (ev.type === "agent_step") {
+    if (ev.type === "agent_thinking") {
+      setChatStatus(`Autopilot step ${ev.step}: AI is planning the next step...`);
+      if (!document.getElementById("think-" + ev.step)) {
+        host.insertAdjacentHTML("beforeend",
+          `<div class="agent-step muted small" id="think-${ev.step}"><span class="spinner small"></span> Step ${ev.step}: planning...</div>`);
+      }
+      scrollBox();
+    } else if (ev.type === "agent_delta") {
+      if (ev.reset) liveFinal = "";
+      liveFinal += ev.text || "";
+      const fin = $("#agentFinal");
+      if (fin) fin.innerHTML = mdToHtml(liveFinal.replace(/```\s*homand[-_]?actions[\s\S]*$/i, ""));
+      scrollBox();
+    } else if (ev.type === "agent_step") {
+      dropThinking(ev.step);
       const msg = ev.message || (ev.thought ? ev.thought.slice(0, 140) : "Planning...");
       setChatStatus(`Autopilot step ${ev.step}: ${msg}`);
       host.insertAdjacentHTML("beforeend",
@@ -2157,6 +2209,7 @@ async function sendAgent(goal) {
         `</div>`);
       scrollBox();
     } else if (ev.type === "agent_action_start") {
+      dropThinking(ev.step);
       actCounter += 1;
       host.insertAdjacentHTML("beforeend",
         `<div class="agent-action" data-act="${actCounter}" data-tool="${esc(ev.tool || "")}">` +
@@ -2205,8 +2258,11 @@ async function sendAgent(goal) {
         scrollBox();
       }
     } else if (ev.type === "agent_final") {
+      liveFinal = "";
       const fin = $("#agentFinal");
       if (fin) fin.innerHTML = mdToHtml(ev.reply || "");
+      const run = $("#agentRun");
+      if (run) run.classList.remove("pending");
       setChatStatus(ev.status === "cancelled" ? "Autopilot stopped." : "Autopilot finished.", ev.status === "cancelled" ? "var(--yellow)" : "var(--green)");
       scrollBox();
     }

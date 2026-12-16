@@ -4,6 +4,11 @@ The assistant uses the same AI engine as the rest of HOMAND (local Ollama first,
 then free cloud providers). It keeps short conversation memory, injects the
 professional methodology + HOMAND tool catalog, and can propose tool actions
 that appear as buttons in the UI (the user reviews and runs them).
+
+The parser is tolerant: AI models sometimes return the action JSON without
+fences, with ``parameters`` instead of ``params``, or with an ``actions_list``
+key. Those plans are still understood and are never shown to the user as raw
+JSON.
 """
 import json
 import re
@@ -11,7 +16,11 @@ import re
 from .ai import build_engine
 from .catalog import build_system_prompt, validate_actions
 
-_ACTION_RE = re.compile(r"```\s*homand[_-]?actions\s*([\s\S]*?)```", re.I)
+_FENCE_RE = re.compile(r"```[^\n]*\n?([\s\S]*?)```")
+_GREETING_RE = re.compile(
+    r"^\s*(hi|hello|hey|yo|salam|salam\s+alaikum|assalamu\s+alaikum|"
+    r"good\s+(morning|afternoon|evening)|thanks?|thank\s+you|ok|okay|test)"
+    r"[\s!.,?]*$", re.I)
 
 _HISTORY_MESSAGES = 12
 _HISTORY_CHARS = 3500
@@ -39,27 +48,141 @@ def _offline_reply(error=""):
     return "\n".join(lines)
 
 
-def _extract_actions(text, known_tools):
-    actions = []
-    match = _ACTION_RE.search(text or "")
-    if match:
-        raw = match.group(1).strip()
-        data = None
+def _parse_json_in(raw):
+    """Return the first JSON object/array found in raw text, or None."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except Exception:  # noqa
+        pass
+    decoder = json.JSONDecoder()
+    idx = 0
+    while True:
+        i = raw.find("{", idx)
+        j = raw.find("[", idx)
+        if i < 0 and j < 0:
+            return None
+        pos = min(x for x in (i, j) if x >= 0)
+        if pos == j and (i < 0 or j < i):
+            # A bare list is only interesting when it looks like actions.
+            try:
+                data, _end = decoder.raw_decode(raw, pos)
+                if isinstance(data, list) and any(isinstance(x, dict) for x in data):
+                    return data
+            except Exception:  # noqa
+                pass
+            idx = pos + 1
+            continue
         try:
-            data = json.loads(raw)
+            data, _end = decoder.raw_decode(raw, pos)
+            if isinstance(data, dict):
+                return data
         except Exception:  # noqa
-            m = re.search(r"(\{.*\})", raw, re.S)
-            if m:
-                try:
-                    data = json.loads(m.group(1))
-                except Exception:  # noqa
-                    data = None
+            pass
+        idx = pos + 1
+
+
+def _actions_from_data(data, known_tools):
+    if isinstance(data, dict):
+        if not (set(data) & {"actions", "actions_list", "tool", "params", "parameters"}):
+            return []
+        raw = data.get("actions")
+        if raw is None:
+            raw = data.get("actions_list")
+        if raw is None and ("tool" in data or "name" in data):
+            raw = [data]
+        return validate_actions(raw or [], known_tools)
+    if isinstance(data, list):
+        return validate_actions(data, known_tools)
+    return []
+
+
+def _strip_json_objects(text):
+    """Remove bare JSON objects that describe tool plans from visible text."""
+    decoder = json.JSONDecoder()
+    out, idx = [], 0
+    while idx < len(text):
+        pos = text.find("{", idx)
+        if pos < 0:
+            out.append(text[idx:])
+            break
+        try:
+            data, end = decoder.raw_decode(text, pos)
+        except Exception:  # noqa
+            out.append(text[idx:pos + 1])
+            idx = pos + 1
+            continue
+        if isinstance(data, dict) and (set(data) & {"actions", "actions_list", "tool"}):
+            out.append(text[idx:pos])
+            idx = end
+        else:
+            out.append(text[idx:pos + 1])
+            idx = pos + 1
+    return "".join(out)
+
+
+def _extract_actions(text, known_tools):
+    text = text or ""
+    actions = []
+
+    def collect(data):
+        got = _actions_from_data(data, known_tools)
+        if got:
+            actions.extend(got)
+        return got
+
+    # 1. Fenced blocks: homand-actions / json / anything that parses as a plan.
+    spans = []
+    for m in _FENCE_RE.finditer(text):
+        body = m.group(1).strip()
+        data = _parse_json_in(body) if body[:1] in ("{", "[") else None
+        header = m.group(0).split("\n", 1)[0].lower()
+        is_action_data = isinstance(data, dict) and bool(
+            set(data) & {"actions", "actions_list", "tool", "params", "parameters"}
+        )
+        if is_action_data:
+            collect(data)
+        if "homand-actions" in header or "homand_actions" in header or is_action_data:
+            spans.append((m.start(), m.end()))
+    for start, end in reversed(spans):
+        text = text[:start] + text[end:]
+
+    # 2. Bare JSON plan written without fences.
+    decoder = json.JSONDecoder()
+    idx = 0
+    while idx < len(text):
+        pos = text.find("{", idx)
+        if pos < 0:
+            break
+        try:
+            data, end = decoder.raw_decode(text, pos)
+        except Exception:  # noqa
+            idx = pos + 1
+            continue
+        if isinstance(data, dict) and collect(data):
+            text = text[:pos] + text[end:]
+            idx = pos
+        else:
+            idx = pos + 1
+
+    clean = text.strip()
+    # If only JSON remains, try to recover readable fields from it.
+    if clean[:1] in ("{", "["):
+        data = _parse_json_in(clean)
         if isinstance(data, dict):
-            actions = data.get("actions") or []
-        elif isinstance(data, list):
-            actions = data
-        text = (text[:match.start()] + text[match.end():]).rstrip()
-    return text, validate_actions(actions, known_tools)
+            for key in ("final", "reply", "message", "answer", "text"):
+                val = data.get(key)
+                if isinstance(val, str) and val.strip():
+                    clean = val.strip()
+                    break
+            else:
+                clean = ""
+        else:
+            clean = ""
+    clean = re.sub(r"\n{3,}", "\n\n", clean).strip()
+    return clean, validate_actions(actions, known_tools)
 
 
 def _build_user_prompt(message, tool_context=None):
@@ -98,10 +221,11 @@ def _build_history_block(history):
     return "\n".join(lines)
 
 
-def chat(cfg, history, message, tool_context=None, known_tools=None):
+def chat(cfg, history, message, tool_context=None, known_tools=None, on_delta=None):
     """Generate one assistant reply.
 
     Returns {"reply", "actions", "ai_available", "provider", "model", "error"}.
+    When ``on_delta`` is given, tokens are passed to it as they arrive.
     """
     engine = build_engine(cfg)
     prompt = _build_user_prompt(message, tool_context)
@@ -112,15 +236,26 @@ def chat(cfg, history, message, tool_context=None, known_tools=None):
                 "provider": "", "model": "", "error": "no AI provider configured"}
 
     system_prompt = build_system_prompt()
-    text = engine.generate(system_prompt, prompt, json_mode=False, timeout=150)
+    if on_delta is not None and hasattr(engine, "stream"):
+        text = engine.stream(system_prompt, prompt, on_delta, timeout=150)
+    else:
+        text = engine.generate(system_prompt, prompt, json_mode=False, timeout=150)
     if not text:
         err = getattr(engine, "error", "") or "AI provider did not answer"
         return {"reply": _offline_reply(err), "actions": [], "ai_available": False,
                 "provider": "", "model": "", "error": err[:300]}
 
     clean, actions = _extract_actions(text, known_tools or set())
+    if _GREETING_RE.match(message or ""):
+        actions = []
+    if not clean:
+        clean = (
+            "Here are the HOMAND tool actions I suggest. Review them and open the "
+            "pre-filled settings below."
+            if actions else "The model returned an empty reply. Please try again."
+        )
     return {
-        "reply": clean or "The model returned an empty reply. Please try again.",
+        "reply": clean,
         "actions": actions,
         "ai_available": True,
         "provider": engine.last_provider,

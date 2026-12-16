@@ -122,6 +122,52 @@ def _call_openai_compat(url, api_key, model, system, user, json_mode, timeout):
         raise RuntimeError("unexpected provider response: " + resp.text[:200])
 
 
+def _stream_openai_compat(url, api_key, model, system, user, on_delta, timeout):
+    """Stream tokens from an OpenAI-compatible endpoint (SSE). Returns full text."""
+    import httpx
+
+    messages = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": user})
+    payload = {"model": model, "messages": messages, "temperature": 0.2, "stream": True}
+    parts = []
+    try:
+        with httpx.stream(
+            "POST", url,
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            json=payload, timeout=httpx.Timeout(timeout, connect=10.0),
+        ) as resp:
+            if resp.status_code >= 400:
+                body = resp.read().decode("utf-8", "replace")
+                raise RuntimeError(f"HTTP {resp.status_code}: {body[:200]}")
+            for raw in resp.iter_lines():
+                line = raw.decode("utf-8", "replace").strip() if isinstance(raw, bytes) else str(raw).strip()
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    obj = json.loads(data)
+                    choice = (obj.get("choices") or [{}])[0]
+                    piece = (choice.get("delta") or {}).get("content") or choice.get("message", {}).get("content") or ""
+                except Exception:  # noqa
+                    continue
+                if piece:
+                    parts.append(piece)
+                    if on_delta:
+                        try:
+                            on_delta(piece)
+                        except Exception:  # noqa
+                            pass
+    except RuntimeError:
+        raise
+    except Exception as e:  # noqa
+        raise TimeoutError(f"provider unreachable: {e}")
+    return "".join(parts)
+
+
 # Last AI failure (module-level) so the UI can show real health, not just
 # "a key is configured".
 LAST_ERROR = {"ts": 0.0, "error": ""}
@@ -234,6 +280,84 @@ class AIEngine:
                     return text
             except Exception as e:  # noqa
                 last_err = e
+                continue
+        err = str(last_err)[:300] if last_err else "generation failed"
+        err = f"AI failed after {' -> '.join(tried)}: {err}" if tried else "no AI provider configured"
+        LAST_ERROR["error"] = err
+        LAST_ERROR["ts"] = time.time()
+        self.error = err
+        return None
+
+    def _endpoint(self, provider):
+        if provider == "ollama":
+            return local_chat_url(self.ollama_base)
+        if provider == "groq":
+            return _GROQ_URL
+        if provider == "openrouter":
+            return _OPENROUTER_URL
+        if provider == "deepseek":
+            return _DEEPSEEK_URL
+        return ""
+
+    def stream(self, system_prompt, user_prompt, on_delta, timeout=None):
+        """Like generate(), but calls on_delta(text) as tokens arrive.
+
+        Falls back to the next provider when a provider fails before any
+        token. Returns the full text, or None when every provider failed.
+        """
+        if not self.available:
+            return None
+        last_err = None
+        tried = []
+        for provider in self._provider_order():
+            key, model = self._key_and_model(provider)
+            if not key or (provider == "ollama" and not model):
+                continue
+            if provider == "gemini" and not (_HAVE_SDK and self.api_key):
+                if not self.api_key:
+                    continue
+            tried.append(f"{provider} ({model})")
+            got = []
+
+            def _delta(piece):
+                got.append(piece)
+                if on_delta:
+                    try:
+                        on_delta(piece)
+                    except Exception:  # noqa
+                        pass
+
+            try:
+                if provider == "gemini":
+                    text = self._call(provider, system_prompt, user_prompt, False, timeout)
+                    if text:
+                        _delta(text)
+                else:
+                    text = _stream_openai_compat(
+                        self._endpoint(provider), key, model, system_prompt, user_prompt,
+                        _delta, timeout or _LOCAL_TIMEOUT,
+                    )
+                    if not text:
+                        # Server ignored the stream flag: retry without streaming.
+                        text = self._call(provider, system_prompt, user_prompt, False, timeout)
+                        if text:
+                            _delta(text)
+                if text:
+                    self.last_provider = provider
+                    self.last_model = model
+                    self.error = None
+                    LAST_USED["provider"] = provider
+                    LAST_USED["model"] = model
+                    LAST_USED["ts"] = time.time()
+                    return text
+            except Exception as e:  # noqa
+                last_err = e
+                if got:
+                    # Tokens were already shown to the user: keep them.
+                    self.last_provider = provider
+                    self.last_model = model
+                    self.error = None
+                    return "".join(got)
                 continue
         err = str(last_err)[:300] if last_err else "generation failed"
         err = f"AI failed after {' -> '.join(tried)}: {err}" if tried else "no AI provider configured"

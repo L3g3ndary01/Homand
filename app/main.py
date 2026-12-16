@@ -688,6 +688,74 @@ def assistant_chat(body: dict):
     }
 
 
+@app.post("/api/assistant/chat/start")
+def assistant_chat_start(body: dict):
+    """Start a streaming chat reply. Events: chat_delta (text), chat_final (result)."""
+    message = str(body.get("message") or "").strip()[:6000]
+    if not message:
+        raise HTTPException(400, "Empty message")
+    session_id = body.get("session_id")
+    try:
+        session_id = int(session_id) if session_id else None
+    except (TypeError, ValueError):
+        session_id = None
+    session = db.get_chat_session(session_id) if session_id else None
+    if session_id and session is None:
+        session_id = None
+    history = session["messages"][-12:] if session else []
+    tool_context = body.get("tool_context")
+    if isinstance(tool_context, dict):
+        params_in = tool_context.get("params")
+        tool_context = {
+            "tool": str(tool_context.get("tool") or "")[:40],
+            "params": params_in if isinstance(params_in, dict) else {},
+            "output": str(tool_context.get("output") or "")[:8000],
+        }
+    else:
+        tool_context = None
+    if session_id is None:
+        title = " ".join(message.split())[:70] or "New chat"
+        session_id = db.create_chat_session(title)
+    db.insert_chat_message(session_id, "user", message)
+    jid, job = tm.create_job("chat", "HOMAND Copilot", message[:120])
+    job["session_id"] = session_id
+    cfg = config.get()
+
+    def run(job_id, job):
+        pending = []
+
+        def flush():
+            if pending:
+                tm.emit(job_id, {"type": "chat_delta", "text": "".join(pending)})
+                pending.clear()
+
+        def on_delta(piece):
+            if job.get("cancel"):
+                return
+            piece = str(piece or "")
+            if not piece:
+                return
+            pending.append(piece)
+            if sum(len(x) for x in pending) >= 24 or "\n" in piece:
+                flush()
+
+        result = assistant_mod.chat(cfg, history, message, tool_context, set(TOOLS),
+                                    on_delta=on_delta)
+        flush()
+        actions = result.get("actions") or []
+        db.insert_chat_message(session_id, "assistant", result.get("reply", ""), actions)
+        tm.emit(job_id, {
+            "type": "chat_final", "session_id": session_id,
+            "reply": result.get("reply", ""), "actions": actions,
+            "ai_available": result.get("ai_available", False),
+            "provider": result.get("provider", ""), "model": result.get("model", ""),
+            "error": result.get("error", ""),
+        })
+
+    tm.submit(jid, lambda j, _j: run(j, _j))
+    return {"job_id": jid, "session_id": session_id}
+
+
 @app.post("/api/assistant/autopilot")
 def assistant_autopilot(body: dict):
     """Start the autonomous agent: it plans, runs tools, observes and repeats."""
