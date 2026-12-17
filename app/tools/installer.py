@@ -29,10 +29,12 @@ PYTHON_DEPS = {
     "vulnscan": [("httpx", "httpx")],
     "webtest": [("httpx", "httpx")],
     "webhunt": [("httpx", "httpx"), ("bs4", "beautifulsoup4")],
+    "websearch": [("httpx", "httpx"), ("bs4", "beautifulsoup4")],
+    "webfetch": [("httpx", "httpx"), ("bs4", "beautifulsoup4")],
     "appscan": [("httpx", "httpx")],
 }
 
-NATIVE_TOOLS = {"cupp", "recon", "vulnscan", "webtest", "shellgen", "cracker", "ddos", "wpa", "webhunt", "appscan", "pc"}
+NATIVE_TOOLS = {"cupp", "recon", "vulnscan", "webtest", "shellgen", "cracker", "ddos", "wpa", "webhunt", "appscan", "pc", "websearch", "webfetch"}
 
 
 def detect_pkg_manager():

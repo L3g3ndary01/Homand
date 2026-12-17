@@ -229,10 +229,52 @@ def _split_record_actions(raw_actions):
     return records, rest
 
 
+def _clean_plan_items(raw):
+    """Normalize an AI checklist into ['[x] done item', '[ ] open item'] entries."""
+    if isinstance(raw, str):
+        raw = [x for x in re.split(r"\n+", raw) if x.strip()]
+    if not isinstance(raw, list):
+        return []
+    items = []
+    for entry in raw[:16]:
+        done = False
+        if isinstance(entry, dict):
+            text = str(entry.get("step") or entry.get("item") or entry.get("title") or entry.get("text") or "").strip()
+            status = str(entry.get("status") or entry.get("done") or "").strip().lower()
+            done = status in ("true", "1", "done", "complete", "completed", "finished", "[x]")
+        else:
+            text = str(entry or "").strip()
+        if not text:
+            continue
+        m = re.match(r"^\[\s*([xX✓]|done|yes)?\s*\]\s*(.*)$", text)
+        if m:
+            done = bool(m.group(1)) or done
+            text = m.group(2).strip()
+        else:
+            m2 = re.match(r"^(?:done|completed|finished)\s*[:\-]\s*(.*)$", text, re.I)
+            if m2:
+                done, text = True, m2.group(1).strip()
+            else:
+                m3 = re.match(r"^(?:todo|to do|pending|doing|in progress|next)\s*[:\-]\s*(.*)$", text, re.I)
+                if m3:
+                    text = m3.group(1).strip()
+                else:
+                    text = re.sub(r"^(?:[-*•]|\d+[.)])\s+", "", text).strip()
+        text = re.sub(r"\s+", " ", text)[:220]
+        if text:
+            items.append(f"[{'x' if done else ' '}] {text}")
+    return items
+
+
 def normalize_plan(plan, known_tools, clean=""):
     plan = plan if isinstance(plan, dict) else {}
     thought = str(plan.get("thought") or "").strip()[:4000]
     message = str(plan.get("message") or plan.get("summary") or "").strip()[:4000]
+    raw_plan = plan.get("plan")
+    if raw_plan is None:
+        raw_plan = plan.get("todo")
+    agent_plan = _clean_plan_items(raw_plan)
+    notes = str(plan.get("notes") or plan.get("memory") or "").strip()[:6000]
     raw_actions = plan.get("actions")
     if raw_actions is None:
         raw_actions = plan.get("actions_list")
@@ -256,8 +298,8 @@ def normalize_plan(plan, known_tools, clean=""):
     if done and not final:
         candidate = clean.strip() if clean and not _looks_like_json(clean) else ""
         final = candidate or message
-    return {"thought": thought, "message": message, "actions": actions,
-            "record": record, "done": done, "final": final}
+    return {"thought": thought, "message": message, "plan": agent_plan, "notes": notes,
+            "actions": actions, "record": record, "done": done, "final": final}
 
 
 def _history_block(history):
@@ -403,9 +445,19 @@ def _coverage_block(goal, runs):
     return parts + [""]
 
 
-def _step_prompt(goal, history_block, runs, findings, step, max_steps, last_note=""):
+def _step_prompt(goal, history_block, runs, findings, step, max_steps, last_note="",
+                 plan=None, notes=""):
     parts = [f"USER GOAL:\n{goal}", ""]
     parts += _coverage_block(goal, runs)
+    if plan:
+        parts += ["YOUR CURRENT PLAN (update it every step: mark finished items [x]):",
+                  *[f"- {item}" for item in plan], ""]
+    else:
+        parts += ["YOUR PLAN: none yet. On this first step write the full step-by-step plan for the goal "
+                  "in 'plan' (array of strings, each starting with '[ ] ').", ""]
+    if notes:
+        parts += ["YOUR WORKING NOTES (your memory from earlier steps - keep what matters, "
+                  "correct wrong facts, add new facts):", notes, ""]
     if history_block:
         parts += [history_block, ""]
     parts += [_findings_block(findings), ""]
@@ -417,9 +469,11 @@ def _step_prompt(goal, history_block, runs, findings, step, max_steps, last_note
     parts.append(
         f"{where} Decide the next action and reply with "
         "exactly one valid ```homand-agent``` JSON block (write line breaks inside strings as \\n, "
-        "never as raw line breaks). To save a weakness you confirmed yourself from real output (for example a curl "
-        "response) that is not yet in FINDINGS FOUND SO FAR, add one action with tool record_finding and params "
-        "title, severity, category, location, cwe, description, evidence, how_to_use, impact, remediation. "
+        "never as raw line breaks). Include the updated 'plan' (mark finished items [x]) and updated "
+        "'notes' (your working memory: confirmed facts, hosts/URLs/ports, technologies, open questions). "
+        "To save a weakness you confirmed yourself from real output (for example a curl response) that is not yet "
+        "in FINDINGS FOUND SO FAR, add one action with tool record_finding and params title, severity, category, "
+        "location, cwe, description, evidence, how_to_use, impact, remediation. "
         "If the goal is complete, set done=true with the full report in final and an empty actions list."
     )
     return "\n".join(parts)
@@ -550,6 +604,8 @@ def run_agent(job_id, job, cfg, session_id, history, goal, known_tools, run_tool
         job["finished_at"] = datetime.utcnow().isoformat() + "Z"
 
     runs = []
+    agent_plan = []
+    agent_notes = ""
     history_block = _history_block(history)
     final_reply = ""
     status = "completed"
@@ -600,7 +656,7 @@ def run_agent(job_id, job, cfg, session_id, history, goal, known_tools, run_tool
                     break
                 emit({"type": "agent_thinking", "step": step})
                 prompt = _step_prompt(goal, history_block, runs, list(job.get("_findings") or []),
-                                      step, max_steps, last_note)
+                                      step, max_steps, last_note, plan=agent_plan, notes=agent_notes)
                 text = engine.generate(system, prompt, timeout=300)
                 if not text:
                     ai_error = getattr(engine, "error", "") or "AI provider did not answer"
@@ -653,6 +709,14 @@ def run_agent(job_id, job, cfg, session_id, history, goal, known_tools, run_tool
                 log(f"[*] Step {step}: {plan['message']}\n")
             emit({"type": "agent_step", "step": step, "thought": plan["thought"],
                   "message": plan["message"]})
+
+            if plan.get("plan") and plan["plan"] != agent_plan:
+                agent_plan = plan["plan"]
+                emit({"type": "agent_plan", "step": step, "plan": agent_plan})
+                log("[*] Plan:\n" + "".join(f"    {item}\n" for item in agent_plan))
+            if plan.get("notes") and plan["notes"] != agent_notes:
+                agent_notes = plan["notes"]
+                emit({"type": "agent_notes", "step": step, "notes": agent_notes})
 
             if plan["done"]:
                 missing = _missing_core_checks(goal, runs)

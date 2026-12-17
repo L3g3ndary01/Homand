@@ -2023,7 +2023,7 @@ function renderChatMessages(messages, pendingText) {
   if (!box) return;
   state.chatActions = [];
   if (!messages || !messages.length) {
-    box.innerHTML = `<div class="chat-welcome"><b>HOMAND Copilot</b><br>Tell me what you want to do. Try: <i>"Hunt this website for vulnerabilities and check the apps on it: https://your-site.example"</i>.<br><br>In <b>Autopilot</b> mode I plan the work, run the HOMAND tools myself (web hunt, app analysis, scans and more), read the real output, dig deeper into every finding, and keep trying until your goal is done. Confirmed vulnerabilities appear in the <b>Findings</b> panel below in real time - click one for the full explanation. I can also open apps, files, folders and links on this computer (PC Control). Press <b>Stop</b> at any time.<br><br>Turn Autopilot off to only chat and get advice with pre-filled tool settings. I use OpenCode Big Pickle first (through your installed opencode), then local Ollama and free cloud keys.</div>`;
+    box.innerHTML = `<div class="chat-welcome"><b>HOMAND Copilot</b><br>Tell me what you want to do. Try: <i>"Hunt this website for vulnerabilities and check the apps on it: https://your-site.example"</i>.<br><br>In <b>Autopilot</b> mode I write a plan, research with web search and page reading, run the HOMAND tools myself (web hunt, app analysis, scans and more), read the real output, dig deeper into every finding, and keep trying until your goal is done. Confirmed vulnerabilities appear in the <b>Findings</b> panel below in real time - click one for the full explanation. I can also open apps, files, folders and links on this computer (PC Control). Press <b>Stop</b> at any time.<br><br>Turn Autopilot off to only chat and get advice with pre-filled tool settings. I use OpenCode Big Pickle first (through your installed opencode), then local Ollama and free cloud keys.</div>`;
   } else {
     box.innerHTML = messages.map((m) => {
       if (m.role === "user") {
@@ -2232,11 +2232,28 @@ async function sendAgent(goal) {
   userEl.className = "chat-msg user";
   userEl.innerHTML = `<div class="chat-role">You</div>${esc(text)}`;
   box.appendChild(userEl);
-  box.insertAdjacentHTML("beforeend", `<div id="agentRun" class="chat-msg assistant pending"><div class="chat-role">HOMAND Copilot &middot; Autopilot</div><div id="agentSteps" class="agent-steps"></div><div id="agentFinal" class="report"></div></div>`);
+  box.insertAdjacentHTML("beforeend", `<div id="agentRun" class="chat-msg assistant pending"><div class="chat-role">HOMAND Copilot &middot; Autopilot</div><div id="agentPlan" class="agent-plan hidden"></div><div id="agentSteps" class="agent-steps"></div><div id="agentFinal" class="report"></div></div>`);
   box.scrollTop = box.scrollHeight;
   setChatStatus("Autopilot is planning...");
   let actCounter = 0;
   let liveFinal = "";
+  let livePlan = [];
+  let liveNotes = "";
+  const renderPlan = () => {
+    const el = $("#agentPlan");
+    if (!el) return;
+    if (!livePlan.length && !liveNotes) { el.classList.add("hidden"); return; }
+    el.classList.remove("hidden");
+    const items = livePlan.map((item) => {
+      const raw = String(item || "");
+      const done = /^\[[xX]\]/.test(raw);
+      const text = raw.replace(/^\[[ xX]\]\s*/, "");
+      return `<li class="${done ? "done" : ""}">${esc(text)}</li>`;
+    }).join("");
+    const notesHtml = liveNotes
+      ? `<details class="agent-notes"><summary>Working memory</summary><pre>${esc(liveNotes)}</pre></details>` : "";
+    el.innerHTML = (livePlan.length ? `<div class="agent-plan-title">Plan</div><ul class="agent-plan-list">${items}</ul>` : "") + notesHtml;
+  };
   const stepsEl = () => $("#agentSteps");
   const scrollBox = () => { box.scrollTop = box.scrollHeight; };
   const dropThinking = (step) => {
@@ -2247,7 +2264,15 @@ async function sendAgent(goal) {
   const onEvent = (ev) => {
     const host = stepsEl();
     if (!host) return;
-    if (ev.type === "agent_thinking") {
+    if (ev.type === "agent_plan") {
+      livePlan = Array.isArray(ev.plan) ? ev.plan : [];
+      renderPlan();
+      scrollBox();
+    } else if (ev.type === "agent_notes") {
+      liveNotes = String(ev.notes || "");
+      renderPlan();
+      scrollBox();
+    } else if (ev.type === "agent_thinking") {
       setChatStatus(`Autopilot step ${ev.step}: AI is planning the next step...`);
       if (!document.getElementById("think-" + ev.step)) {
         host.insertAdjacentHTML("beforeend",

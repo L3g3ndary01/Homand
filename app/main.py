@@ -20,6 +20,7 @@ from .modules import identity as identity_mod
 from .tools import (cracker_tool, cupp_gen, crunch_gen, ddos_tool, ffuf_tool,
                     hydra_tool, masscan_tool, nikto_tool, nmap_tool, pc_tool, recon_tool,
                     searchsploit_tool, shellgen_tool, sqlmap_tool, vulnscan_tool,
+                    webfetch_tool, websearch_tool,
                     webtest_tool, wpa_tool, wpscan_tool)
 from .tools import formsel
 from .tools import installer
@@ -53,6 +54,10 @@ TOOLS = {
                "fields": ["charset", "minlen", "maxlen", "cap"]},
     "recon": {"label": "Passive Recon", "desc": "Whois, DNS, crt.sh subdomains, HTTP fingerprint", "mod": recon_tool,
               "fields": ["domain"]},
+    "websearch": {"label": "Web Search", "desc": "Search the public web in real time (CVEs, advisories, docs, technologies, domains, people): multi-engine with fallback, no API key needed", "mod": websearch_tool,
+                  "fields": ["query", "count"]},
+    "webfetch": {"label": "Web Fetch / Read Page", "desc": "Fetch one URL and read it like a researcher: status, headers, title, text, links, scripts, forms and HTML comments (docs, CVEs, robots.txt, JS files, API pages, target pages)", "mod": webfetch_tool,
+                 "fields": ["url", "max_chars"]},
     "pc": {"label": "PC Control", "desc": "Carefully control this computer: open apps, files, folders and links, inspect the local system and run guarded local commands (safety block-list, timeout, audit log) - toggle in Settings", "mod": pc_tool,
            "fields": ["action", "target", "cwd", "timeout"]},
     "webhunt": {"label": "Web Vulnerability Hunter", "desc": "Authorized website hunt with live findings: headers, TLS, cookies, exposed files (.git/.env/backups), JS secrets, forms, reflected XSS, SQLi, open redirect, CORS, methods - and finds + downloads + analyzes the .apk/.exe apps on the site", "mod": webhunt_tool,
@@ -95,6 +100,9 @@ VALID_TOOL_ARGS = {
     "mc": r"[0-9, ]+",
     "tamper": r"[A-Za-z0-9.,_]+",
     "domain": r"[a-z0-9.\-]+",
+    "query": r"[A-Za-z0-9._:/?=&%+\- ,'\"()\[\]{}|!@#$*~^;<>]",
+    "count": r"[0-9]+",
+    "max_chars": r"[0-9]+",
     "charset": r"[A-Za-z0-9!@#$%^&*()_+=\-{}\[\]\\|;:'\",.<>/?~`]",
     "requests": r"[0-9]+",
     "concurrency": r"[0-9]+",
@@ -490,6 +498,10 @@ def _tool_job_body(tool: str, params: dict, jid: str, _j: dict):
                 db.insert_wordlist(Path(result_path).name, result_path, count, "crunch")
         elif tool == "recon":
             recon_tool.run(jid, _j, tm, params)
+        elif tool == "websearch":
+            websearch_tool.run(jid, _j, tm, params)
+        elif tool == "webfetch":
+            webfetch_tool.run(jid, _j, tm, params)
         elif tool == "nmap":
             nmap_tool.run(jid, _j, tm, params)
         elif tool == "sqlmap":

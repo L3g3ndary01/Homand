@@ -327,6 +327,24 @@ body {
 .agent-toggle input { accent-color: var(--accent); width: 16px; height: 16px; cursor: pointer; }
 .agent-steps-label { display: flex; align-items: center; gap: 6px; }
 .small-input { width: 64px; padding: 4px 6px; text-align: center; }
+.agent-plan {
+  border: 1px solid var(--border); border-radius: 8px; background: var(--bg);
+  padding: 8px 10px; margin-bottom: 8px;
+}
+.agent-plan.hidden { display: none; }
+.agent-plan-title {
+  font-size: 10.5px; text-transform: uppercase; letter-spacing: .8px;
+  color: var(--accent); font-weight: 700; margin-bottom: 4px;
+}
+.agent-plan-list { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.55; }
+.agent-plan-list li.done { color: var(--muted); text-decoration: line-through; }
+.agent-notes { margin-top: 6px; font-size: 12px; color: var(--muted); }
+.agent-notes summary { cursor: pointer; color: var(--accent); }
+.agent-notes pre {
+  white-space: pre-wrap; word-break: break-word; margin: 6px 0 0;
+  padding: 8px 10px; border-radius: 6px; background: var(--panel2);
+  border: 1px solid var(--border); font-size: 12px; max-height: 180px; overflow-y: auto;
+}
 .agent-steps { display: flex; flex-direction: column; gap: 8px; }
 .agent-step { border-left: 3px solid rgba(34,211,238,0.45); padding: 2px 0 2px 10px; }
 .agent-step-head { font-size: 13px; }

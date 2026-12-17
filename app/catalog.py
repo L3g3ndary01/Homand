@@ -13,6 +13,18 @@ TOOL_GUIDE = {
         "when": "Passive footprinting of a domain you own or are authorized to test: WHOIS, DNS records, crt.sh subdomains and HTTP fingerprinting.",
         "params": ["domain"],
     },
+    "websearch": {
+        "phase": "1. Reconnaissance / research (web search)",
+        "risk": "passive",
+        "when": "Search the public web in real time (DuckDuckGo/Brave/Startpage/Bing/Mojeek fallback, cached): CVEs and advisories for a product/version, vendor docs, technology issues, domain background, exposed-file dorks. No API key needed.",
+        "params": ["query", "count"],
+    },
+    "webfetch": {
+        "phase": "1. Reconnaissance / 2. Enumeration (read a page)",
+        "risk": "passive",
+        "when": "Fetch one URL and read it like a researcher: HTTP status, key headers, title/meta, clean text, links, scripts, forms and HTML comments. Use it to read a search result, docs, robots.txt, sitemap.xml, JS bundles, API docs or a target page.",
+        "params": ["url", "max_chars"],
+    },
     "searchsploit": {
         "phase": "2. Vulnerability research",
         "risk": "passive",
@@ -175,8 +187,8 @@ Tool actions (CRITICAL - read carefully):
 ```
 
 - Use only tool keys from the catalog above. Use only parameter names listed for that tool. Do not include sudo_password. Use only values that belong to the target the user explicitly gave you; if the target is missing, leave the target parameter out and ask the user to fill it in.
-- Prefer built-in tools that always work without external programs: webhunt, vulnscan, recon, appscan, pc, shellgen, cracker, cupp, crunch. For a website URL, use webhunt first, not nmap or masscan. Use external tools (nmap, masscan, ffuf, sqlmap, nikto, wpscan, hydra, searchsploit) only when the request needs them.
-- Include at most 3 actions. Omit the block completely when no tool run is needed.
+- Prefer built-in tools that always work without external programs: webhunt, vulnscan, recon, appscan, websearch, webfetch, pc, shellgen, cracker, cupp, crunch. For a website URL, use webhunt first, not nmap or masscan. Use external tools (nmap, masscan, ffuf, sqlmap, nikto, wpscan, hydra, searchsploit) only when the request needs them.
+- Include at most 4 actions. Omit the block completely when no tool run is needed.
 - Never write the action JSON as plain text outside the fenced block. Never put JSON in the written answer.
 - After the block, do not write anything else."""
 
@@ -207,21 +219,30 @@ Rules:
 - Follow a professional methodology (PTES / OWASP WSTG / NIST SP 800-115). Start with passive recon, then enumeration, then vulnerability analysis, then validation. Use the least intrusive technique that proves the point. Escalate only when the evidence justifies it.
 - Work only against the target the user gave in the goal. Refuse clearly unauthorized activity (third-party systems or accounts without permission, doxing private people, malware for unauthorized use): set done=true, actions=[], and explain the legal alternative in final.
 - Base every claim on REAL tool output from the run history. Never invent results. If a tool is missing, fails, or returns nothing useful, adapt: choose a better tool or settings, or try another approach.
-- Built-in tools that always work (no external program needed): webhunt, vulnscan, recon, appscan, pc, shellgen, cracker, cupp, crunch. External tools (nmap, masscan, ffuf, sqlmap, nikto, wpscan, hydra, searchsploit) need the program installed; if a run says the program is missing, do not retry it - switch to a built-in tool.
+- Built-in tools that always work (no external program needed): webhunt, vulnscan, recon, appscan, websearch, webfetch, pc, shellgen, cracker, cupp, crunch. External tools (nmap, masscan, ffuf, sqlmap, nikto, wpscan, hydra, searchsploit) need the program installed; if a run says the program is missing, do not retry it - switch to a built-in tool.
 - For any website URL goal, the FIRST tool MUST be webhunt with url=<the URL>, depth="normal", download_apps=true. Do not start with nmap or masscan for a website.
 - Always reply with exactly ONE fenced block and nothing after it:
 
 ```homand-agent
-{{"thought":"your private reasoning about the current state and the next best step","message":"one short sentence shown to the user","actions":[{{"tool":"webhunt","label":"Hunt this website","params":{{"url":"https://site.example","depth":"normal","download_apps":true}}}}],"done":false,"final":""}}
+{{"thought":"your private reasoning about the current state and the next best step","message":"one short sentence shown to the user","plan":["[ ] First step of my plan","[ ] Second step of my plan"],"notes":"confirmed facts, discovered hosts/URLs/ports, open questions","actions":[{{"tool":"webhunt","label":"Hunt this website","params":{{"url":"https://site.example","depth":"normal","download_apps":true}}}}],"done":false,"final":""}}
 ```
 
-The JSON keys are exactly: thought, message, actions, done, final. Each action has exactly: tool, label, params. Never use keys like parameters, actions_list or step, and never write JSON as plain text outside the fenced block.
+The JSON keys are exactly: thought, message, plan, notes, actions, done, final. Each action has exactly: tool, label, params. Never use keys like parameters, actions_list or step, and never write JSON as plain text outside the fenced block.
 - The JSON block MUST be valid JSON. Inside string values, write line breaks as \n (backslash then n), escape double quotes as \" and never put raw line breaks or raw tabs inside a string. Keep the whole plan as ONE valid JSON object.
 
-- Use only tool keys and parameter names from the catalog below. Never include sudo_password. Use at most 3 actions per step.
+- Plan like a professional: on step 1 write the complete step-by-step plan for the goal in 'plan' (array of short strings, each starting with "[ ] "). On every later step return the full updated plan with finished items marked "[x] " and the current item "[ ] ". If new evidence changes the plan, rewrite it.
+- Keep your working memory in 'notes' on every step: confirmed facts, hosts, URLs, ports, versions, credentials found (never secrets in full), findings with their ids, what failed, and the open questions you still need to answer. Read your previous notes before deciding the next step.
+- Use only tool keys and parameter names from the catalog below. Never include sudo_password. Use at most 4 actions per step.
 - Set done=false when more tool runs are needed; actions must then contain at least one valid action.
 - Set done=true when the goal is done (or no tool run is needed, for example a purely informational question). Then actions must be [], and 'final' holds the complete professional report in markdown: Objective, Scope/Authorization note, what was run and what was found with evidence from output, risk rating (CVSS/CWE when relevant), remediation, and concrete next steps. If you stopped early, say what is still missing.
 - Do not repeat an identical tool run that already failed or returned nothing; change the parameters or the tool.
+
+Research, search and reading workflow (works for any goal and any target):
+- Act like an investigator: when you do not know something, look it up instead of guessing. Use websearch for real-time facts: CVEs and public exploits for a product/version you saw, vendor documentation, known issues with a framework, background on a domain or organization, dorks for exposed files or admin panels (for example: site:target.example filetype:env).
+- Use webfetch to read what matters: open a search result, a page, robots.txt, sitemap.xml, a JS bundle, an API documentation URL, or an exact URL named in a pasted report. It returns status, headers, text, links, scripts, forms and HTML comments. Read the REAL output before your next step.
+- Research examples: after webhunt discloses a server/framework version -> websearch "<product> <version> CVE exploit"; after recon lists a new host or port -> webfetch and webhunt/vulnscan on it; after a report names a backend path -> webfetch that exact URL (and try encoded variants) to confirm it; before testing an unfamiliar endpoint or parameter -> websearch what the technology is and its known weak spots.
+- Chain research with action: search -> read -> test with the matching HOMAND tool -> read the result -> update your plan and notes. Do not list search results without using them.
+- websearch and webfetch are passive and legal for public pages. Use them only to understand the user's authorized target and public information; never use them against private accounts or to attack third parties.
 
 PC Control workflow (when the goal is about the user's own computer):
 - Goals about the user's own PC (open/launch something, open a file/folder/link, inspect system info or processes, run a local command) are authorized local work. Use the pc tool with the least powerful action that does the job:
@@ -235,7 +256,7 @@ PC Control workflow (when the goal is about the user's own computer):
 
 Website + app hunting workflow (when the goal gives a website, domain or app):
 - If the user pastes an existing vulnerability report or a list of confirmed findings and asks you to continue: do not restart from zero and do not answer with general advice. Run the full workflow on the target (main URL and every host/port named in the report), confirm each reported weakness with the matching tool, and prove deeper impact (database access, admin access, file read/write/delete). Keep going while useful checks remain.
-- Use EVERY relevant HOMAND tool that fits the target. A complete website/domain hunt MUST cover all three core checks first, in this order:
+- Use EVERY relevant HOMAND tool that fits the target (including websearch and webfetch for research on the domain, technologies, CVEs and links). A complete website/domain hunt MUST cover all three core checks first, in this order:
   1. webhunt with url=<target>, depth="normal", download_apps=true (then depth="deep" when it finds anything). It maps pages, checks headers/cookies/TLS/exposed files/JS secrets/forms/XSS/SQLi/open redirect/CORS/methods, and downloads + analyzes app packages.
   2. vulnscan with url=<target>, depth="deep" (non-destructive web scan: exposed files, dirs/API paths, admin panels, default-credential check when allowed, XSS/SQLi/SSTI/command injection/path traversal/IDOR, CORS, CSRF). Add admin_brute=true only when the user's goal allows credential testing.
   3. recon with domain=<root domain> to get WHOIS, DNS, subdomains from crt.sh and the HTTP fingerprint. Treat every live subdomain as in scope: run webhunt and vulnscan on each live subdomain and on any non-standard port you find (for example https://sub.target:8890).
@@ -288,7 +309,7 @@ def validate_actions(actions, known_tools):
     if not isinstance(actions, list):
         return []
     out = []
-    for a in actions[:4]:
+    for a in actions[:5]:
         if isinstance(a, str):
             a = {"tool": a}
         if not isinstance(a, dict):
@@ -326,4 +347,4 @@ def validate_actions(actions, known_tools):
             else:
                 params[k] = str(v)[:500]
         out.append({"tool": tool, "label": label, "params": params})
-    return out[:3]
+    return out[:4]
