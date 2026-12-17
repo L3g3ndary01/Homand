@@ -17,12 +17,13 @@ import json
 import re
 from datetime import datetime
 
-from . import db
+from . import db, findings as findings_mod
 from .ai import build_engine
 from .assistant import (_extract_actions, _offline_reply, _find_plan, _looks_like_plan_text,
                          _strip_plan_residue, _DeltaFilter, runtime_note, visible_reply)
 from .catalog import build_agent_prompt, build_system_prompt, validate_actions
 from .tasks import tasks as tm
+from .tools import installer
 
 _PLAN_KEYS = {"actions", "actions_list", "done", "final", "thought", "message",
               "tool", "tool_name", "parameters"}
@@ -63,6 +64,28 @@ _EMPTY_PLAN_NOTE = (
     "Your previous plan had no valid HOMAND tool action and done=false. Add at least "
     "one valid action from the catalog, or set done=true with the full answer in final."
 )
+_TARGET_RE = re.compile(
+    r"\b(?:https?://)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+    r"(?:com|net|org|io|live|dev|app|co|me|info|xyz|online|site|tech|ai|uk|de|fr|us|ru|tv|cc|gg|"
+    r"local|lan|internal|example|shop|store|pro|cloud|blog|link|top|club|pw|ws|biz|edu|gov|mil|int|"
+    r"ca|au|in|eu|nl|it|es|ch|se|no|pl|br|tr|ir|sa|ae|pk|id|my|sg|hk|ro|cz|gr|pt|be|at|dk|fi|"
+    r"ie|nz|za|mx|ar|cl|kr|jp|cn|tw)\b(?::\d{1,5})?", re.I)
+_PC_LINK_RE = re.compile(
+    r"\b(?:open|launch|visit|browse|go\s+to)\b[^\n]{0,60}"
+    r"\b(?:link|url|browser|chrome|edge|firefox|website|web\s?page)\b", re.I)
+_SCAN_INTENT_RE = re.compile(
+    r"\b(?:scan|hunt|test\w*|assess\w*|vuln\w*|pentest|penetration|audit\w*|exploit\w*|attack\w*|"
+    r"hack\w*|breach\w*|finding\w*|report\w*|recon\w*|enumerat\w*|fuzz\w*|secur\w*|target|backend|"
+    r"server\w*|subdomain\w*|port\w*|inject\w*|traversal|xss|sqli|upload\w*|admin|credential\w*|"
+    r"authori[sz]\w*|continue|everything|deep\w*)\b", re.I)
+_CORE_SCAN_CHECKS = (
+    ("webhunt", "webhunt on the main URL (start with depth=normal, then run depth=deep when it finds anything)"),
+    ("vulnscan", "vulnscan on the main URL with depth=deep (headers, files, admin panels, XSS/SQLi/SSTI/cmdi/traversal/IDOR, CORS)"),
+    ("recon", "recon on the root domain (WHOIS, DNS, crt.sh subdomains, HTTP fingerprint) to find all hosts in scope"),
+)
+_EXTRA_SCAN_TOOLS = ("nmap", "ffuf", "nikto", "wpscan", "sqlmap", "searchsploit", "hydra", "masscan")
+_FINDING_FIELDS = ("title", "severity", "category", "location", "cwe", "cvss", "description",
+                   "evidence", "how_to_use", "impact", "remediation", "target")
 
 
 def _clip(text, limit):
@@ -177,6 +200,35 @@ def _stringify_final(val, depth=0):
     return str(val).strip()
 
 
+def _split_record_actions(raw_actions):
+    """Split Autopilot record_finding actions from real tool actions."""
+    if isinstance(raw_actions, dict):
+        raw_actions = [raw_actions]
+    if not isinstance(raw_actions, list):
+        return [], []
+    records, rest = [], []
+    for a in raw_actions:
+        if not isinstance(a, dict):
+            rest.append(a)
+            continue
+        name = str(a.get("tool") or a.get("name") or "").strip().lower()
+        if name != "record_finding":
+            rest.append(a)
+            continue
+        p = {}
+        for key in ("params", "parameters", "arguments", "args", "input"):
+            if isinstance(a.get(key), dict):
+                p = dict(a[key])
+                break
+        for k in _FINDING_FIELDS:
+            if k not in p and a.get(k) not in (None, ""):
+                p[k] = a[k]
+        rec = {k: str(p[k])[:4000] for k in _FINDING_FIELDS if p.get(k) not in (None, "")}
+        if rec.get("title") and (rec.get("evidence") or rec.get("description")):
+            records.append(rec)
+    return records, rest
+
+
 def normalize_plan(plan, known_tools, clean=""):
     plan = plan if isinstance(plan, dict) else {}
     thought = str(plan.get("thought") or "").strip()[:4000]
@@ -186,7 +238,8 @@ def normalize_plan(plan, known_tools, clean=""):
         raw_actions = plan.get("actions_list")
     if raw_actions is None and ("tool" in plan or "name" in plan or "parameters" in plan):
         raw_actions = [plan]
-    actions = validate_actions(raw_actions or [], known_tools)
+    record, tool_raw = _split_record_actions(raw_actions or [])
+    actions = validate_actions(tool_raw, known_tools)
     final = _stringify_final(plan.get("final"))
     if not final:
         for key in ("answer", "report", "response", "result"):
@@ -199,12 +252,12 @@ def normalize_plan(plan, known_tools, clean=""):
     if "done" in plan:
         done = bool(plan.get("done"))
     else:
-        done = bool(final) and not actions
+        done = bool(final) and not actions and not record
     if done and not final:
         candidate = clean.strip() if clean and not _looks_like_json(clean) else ""
         final = candidate or message
     return {"thought": thought, "message": message, "actions": actions,
-            "done": done, "final": final}
+            "record": record, "done": done, "final": final}
 
 
 def _history_block(history):
@@ -284,8 +337,75 @@ def _append_findings(reply, findings):
     return (reply or "").rstrip() + "\n" + "\n".join(lines)
 
 
+def _goal_target(goal):
+    g = str(goal or "")
+    m = re.search(r"https?://[^\s<>\"'`)\]]+", g, re.I)
+    if m:
+        return m.group(0).rstrip(".,;:")
+    m = _TARGET_RE.search(g)
+    if m:
+        return m.group(0)
+    m = re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b", g)
+    return m.group(0) if m else ""
+
+
+def _is_scan_goal(goal):
+    """True when the user gave a real target to assess (not a PC 'open link' request)."""
+    g = str(goal or "").strip()
+    if not g or _is_smalltalk(g) or _is_advisory(g):
+        return False
+    if not _goal_target(g):
+        return False
+    if _PC_LINK_RE.search(g) and not _SCAN_INTENT_RE.search(g):
+        return False
+    if _SCAN_INTENT_RE.search(g):
+        return True
+    rest = _TARGET_RE.sub(" ", re.sub(r"https?://\S+", " ", g))
+    return len(re.findall(r"[A-Za-z0-9]+", rest)) <= 6
+
+
+def _missing_core_checks(goal, runs):
+    if not _is_scan_goal(goal):
+        return []
+    done = {str(r.get("tool") or "") for r in runs}
+    return [(tool, desc) for tool, desc in _CORE_SCAN_CHECKS if tool not in done]
+
+
+def _installed_extra_tools():
+    out = []
+    for tool in _EXTRA_SCAN_TOOLS:
+        try:
+            if not installer.needs_install(tool):
+                out.append(tool)
+        except Exception:  # noqa
+            pass
+    return out
+
+
+def _coverage_block(goal, runs):
+    """Prompt block that keeps Autopilot on the user's target until it is fully tested."""
+    if not _is_scan_goal(goal):
+        return []
+    target = _goal_target(goal)
+    parts = [f"TARGET SCOPE: {target} (given by the user; the whole host/domain and its subdomains are in scope)."]
+    missing = _missing_core_checks(goal, runs)
+    if missing:
+        parts.append("REQUIRED COVERAGE STILL MISSING (Autopilot rejects done=true until each one has run):")
+        parts += [f"- {tool}: {desc}" for tool, desc in missing]
+    else:
+        parts.append("REQUIRED CORE COVERAGE: done. Now go deeper on every lead (subdomains, backend hosts, "
+                     "non-standard ports, admin panels, upload/file endpoints, exposed files, app packages). "
+                     "Prove impact with the matching tools and record every confirmed weakness.")
+    extra = _installed_extra_tools()
+    if extra:
+        parts.append("Installed extra tool programs on this PC: " + ", ".join(extra)
+                     + ". Use every one that fits the target and the findings.")
+    return parts + [""]
+
+
 def _step_prompt(goal, history_block, runs, findings, step, max_steps, last_note=""):
     parts = [f"USER GOAL:\n{goal}", ""]
+    parts += _coverage_block(goal, runs)
     if history_block:
         parts += [history_block, ""]
     parts += [_findings_block(findings), ""]
@@ -297,8 +417,10 @@ def _step_prompt(goal, history_block, runs, findings, step, max_steps, last_note
     parts.append(
         f"{where} Decide the next action and reply with "
         "exactly one valid ```homand-agent``` JSON block (write line breaks inside strings as \\n, "
-        "never as raw line breaks). If the goal is complete, set done=true "
-        "with the full report in final and an empty actions list."
+        "never as raw line breaks). To save a weakness you confirmed yourself from real output (for example a curl "
+        "response) that is not yet in FINDINGS FOUND SO FAR, add one action with tool record_finding and params "
+        "title, severity, category, location, cwe, description, evidence, how_to_use, impact, remediation. "
+        "If the goal is complete, set done=true with the full report in final and an empty actions list."
     )
     return "\n".join(parts)
 
@@ -457,6 +579,7 @@ def run_agent(job_id, job, cfg, session_id, history, goal, known_tools, run_tool
 
         system = build_agent_prompt(runtime_note(engine))
         last_plan_note = ""
+        done_rejections = 0
 
         step = 0
         while True:
@@ -490,7 +613,7 @@ def run_agent(job_id, job, cfg, session_id, history, goal, known_tools, run_tool
                     last_note = _NO_BLOCK_NOTE
                     continue
                 plan = normalize_plan(raw_plan, known_tools, clean)
-                if not plan["done"] and not plan["actions"]:
+                if not plan["done"] and not plan["actions"] and not plan.get("record"):
                     if clean and not _looks_like_json(clean):
                         plain_text = clean
                     elif plan["message"] and not _looks_like_json(plan["message"]):
@@ -532,6 +655,23 @@ def run_agent(job_id, job, cfg, session_id, history, goal, known_tools, run_tool
                   "message": plan["message"]})
 
             if plan["done"]:
+                missing = _missing_core_checks(goal, runs)
+                if missing and done_rejections < 3:
+                    done_rejections += 1
+                    names = ", ".join(t for t, _ in missing)
+                    target = _goal_target(goal) or "the target URL"
+                    last_plan_note = (
+                        f"You cannot mark the goal done yet: required checks have not been run ({names}). "
+                        "Reply with done=false and actions that run the missing checks now. Use the exact tool "
+                        f"keys and params, for example webhunt {{url:'{target}', depth:'deep', download_apps:true}}, "
+                        f"vulnscan {{url:'{target}', depth:'deep', admin_brute:false, idor_scan:true}}, "
+                        f"recon {{domain:'{target.replace('https://', '').replace('http://', '').split('/')[0].split(':')[0]}'}}. "
+                        "Then keep going on every lead until the whole target is covered."
+                    )
+                    log(f"[*] Autopilot is not done yet: required checks {names} have not been run.\n")
+                    emit({"type": "agent_step", "step": step, "thought": "",
+                          "message": f"Continuing: required checks still missing ({names})."})
+                    continue
                 final_reply = plan["final"] or plan["message"] or ""
                 if runs and (not final_reply or _looks_like_json(final_reply)
                              or len(final_reply.strip()) < 60):
@@ -570,6 +710,27 @@ def run_agent(job_id, job, cfg, session_id, history, goal, known_tools, run_tool
                       "label": label, "status": run_status,
                       "output": _clip(out, _STEP_OUTPUT_CHARS)})
                 log(f"[#] {tool} {run_status} ({len(out)} chars of output)\n")
+
+            for rec in plan.get("record") or []:
+                if job.get("cancel"):
+                    break
+                target = rec.get("target") or _goal_target(goal)
+                if not target and runs:
+                    target = str((runs[-1].get("params") or {}).get("url") or "")
+                rec["target"] = target
+                f = findings_mod.emit_finding(job_id, job, tm, rec, target=target, tool="autopilot")
+                if f:
+                    log(f"\n[+] FINDING RECORDED: #{f['id']} [{f['severity'].upper()}] {f['title']}"
+                        + (f" ({f['location']})" if f.get("location") else "") + "\n")
+                    runs.append({
+                        "step": step, "tool": "record_finding", "label": "Record confirmed finding",
+                        "params": {"title": rec.get("title", "")}, "status": "completed",
+                        "output": f"Finding #{f['id']} [{f['severity']}] {f['title']} at {f.get('location') or target} recorded in the Findings panel.",
+                    })
+                    emit({"type": "agent_step", "step": step, "thought": "",
+                          "message": f"Recorded finding #{f['id']}: {f['title']} ({f['severity']})."})
+                else:
+                    log("[*] That finding already exists in the Findings panel (duplicate skipped).\n")
 
             if job.get("cancel"):
                 status = "cancelled"

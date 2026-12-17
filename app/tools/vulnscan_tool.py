@@ -27,7 +27,7 @@ from urllib.parse import urlparse, parse_qsl, urlencode
 
 import httpx
 
-from .. import config
+from .. import config, findings as findings_mod
 from ..ai import build_engine
 
 UA = "Homand-VulnScan/1.0 (authorized security training)"
@@ -225,6 +225,182 @@ def _norm_url(raw):
 def _add(findings, category, title, detail, url=""):
     findings.append({"category": category, "title": title,
                      "detail": (detail or "")[:400], "url": url})
+
+
+# Findings that are only scan notes (not weaknesses) stay in the log only.
+_PANEL_SKIP_RE = re.compile(
+    r"^(Technology detected|HTTP \d{3}$|TLS TLSv|TLS check unavailable|"
+    r"\d+ form\(s\) discovered|HTTP methods allowed|robots\.txt exposes|"
+    r"README\.md exposed|Protected path responds)", re.I)
+
+# (title regex, severity, cwe, how_to_use, impact, remediation)
+_META_RULES = [
+    (r"weak/default credentials", "critical", "CWE-1392",
+     "Open the login form from the evidence and sign in with the confirmed default username/password. Then check what the account can reach (settings, user list, upload or delete actions).",
+     "An attacker logs in as a privileged user without any cracking and takes over the admin area and its data.",
+     "Remove all default accounts, force a strong unique password, add MFA, rate limiting and account lockout."),
+    (r"command injection", "critical", "CWE-78",
+     "Send the same parameter value again and look for the command output or timing delay in the response. On the authorized host, use only harmless commands to confirm the executed user.",
+     "An attacker runs operating-system commands on the server, reads files and can take over the host.",
+     "Never pass user input to a shell; use parameterized APIs, allow-lists and strict input validation."),
+    (r"path traversal|arbitrary file read", "high", "CWE-22",
+     "Repeat the request with the traversal payload from the evidence (also try URL-encoded ..%2f) and confirm the returned file content. Try reading application config files to judge impact.",
+     "An attacker reads arbitrary files on the server: source code, configuration, credentials and private data.",
+     "Resolve the requested path against a fixed base directory, reject .. segments and encoded variants, and serve only allowed files."),
+    (r"reflected cross-site scripting|xss", "high", "CWE-79",
+     "Open the exact URL from the evidence in an authorized browser and confirm the script runs (for example alert(document.domain)). Then check whether session cookies are HttpOnly.",
+     "An attacker runs JavaScript in a victim's session: steals cookies or tokens, reads private pages and performs actions as the user.",
+     "Encode output for its context, validate input, use framework auto-escaping and add a strict Content-Security-Policy."),
+    (r"sql injection|sqli", "high", "CWE-89",
+     "Confirm with HOMAND sqlmap: sqlmap -u \"{url}\" --batch --level 1 --risk 1 --dbs. Raise level/risk only with explicit permission, then prove impact with --tables.",
+     "An attacker reads or changes the database (password hashes, personal data), often bypasses login and sometimes runs commands on the database server.",
+     "Use parameterized queries everywhere, restrict database user rights and validate input."),
+    (r"server-side template injection|ssti", "high", "CWE-1336",
+     "Send the template expression from the evidence again and confirm the evaluated result. Then test a harmless expression that only reads a value.",
+     "An attacker runs code in the template engine, which often leads to full server compromise.",
+     "Do not build templates from user input; use logic-less templates or sandbox the engine."),
+    (r"\.git repository", "high", "CWE-527",
+     "Fetch the exposed git files from the evidence and list them. Check history, config remotes, tokens and source code. Use searchsploit on any version you read.",
+     "An attacker downloads the source code and git history, finds secrets and uses them to reach the backend.",
+     "Block /.git on the web server, deploy from a clean export and rotate every secret ever committed."),
+    (r"environment file|credentials file", "high", "CWE-538",
+     "Open the exposed file from the evidence and note which keys, passwords or tokens it holds. Report the path and key names, never the secret values.",
+     "An attacker reads API keys, database passwords or tokens and uses them to access the backend directly.",
+     "Remove the file from the web root, block dotfiles and rotate every exposed secret."),
+    (r"dangerous cors", "high", "CWE-942",
+     "Send a request with Origin: https://evil.example and check that the response reflects that origin with Access-Control-Allow-Credentials: true.",
+     "An attacker's website reads authenticated responses from the target and steals user data.",
+     "Allow only a fixed list of trusted origins and never combine a reflected origin with credentials."),
+    (r"permissive cors", "medium", "CWE-942",
+     "Send a request with an Origin header from another site and check whether the response allows it.",
+     "Third-party sites can read some responses from the target.",
+     "Restrict Access-Control-Allow-Origin to trusted origins."),
+    (r"potential idor|broken object-level", "high", "CWE-639",
+     "Open the URLs from the evidence with two different object references (for example 1 and 999999999999) and compare the returned objects.",
+     "An attacker changes an object id and reads or changes other users' records.",
+     "Check authorization on the server for every object reference; use unguessable ids."),
+    (r"enumerable object references", "medium", "CWE-639",
+     "Send the same request with different object ids and compare the responses to confirm enumeration.",
+     "An attacker walks through object ids and learns how many records exist and their data.",
+     "Enforce object-level authorization and avoid sequential public ids."),
+    (r"backup file", "medium", "CWE-530",
+     "Download the backup from the evidence and inspect it for source code, database dumps or secrets.",
+     "An attacker reads old source or data and finds credentials or known vulnerable code.",
+     "Remove backups from the web root and restrict them by IP or authentication."),
+    (r"directory listing", "medium", "CWE-548",
+     "Open the directory URL from the evidence and list the visible files. Request the interesting files to confirm they are served.",
+     "An attacker lists and downloads files that were meant to be hidden.",
+     "Disable auto-indexing on the web server (Options -Indexes / autoindex off)."),
+    (r"open redirect", "medium", "CWE-601",
+     "Open the URL from the evidence in a browser and confirm that it lands on the external domain. Test a redirect_uri or next parameter for token theft.",
+     "Attackers make phishing links that start with the trusted domain, and sometimes steal OAuth tokens.",
+     "Allow only relative paths or a fixed allow-list of destinations."),
+    (r"without a csrf token", "medium", "CWE-352",
+     "Check that the form has no anti-CSRF token and that a cross-site POST is accepted in an authorized test account.",
+     "An attacker tricks a logged-in user into submitting actions they did not intend.",
+     "Add a per-session CSRF token validated on POST and set SameSite=Lax/Strict cookies."),
+    (r"cookie without (secure|httponly) flag", "medium", "CWE-614",
+     "Read the Set-Cookie header from the evidence. Check whether the cookie is reachable from JavaScript (document.cookie) or sent over plain HTTP.",
+     "An attacker steals the session cookie through XSS or network sniffing and takes over the session.",
+     "Set cookies with Secure; HttpOnly; SameSite=Lax (or Strict)."),
+    (r"header is missing", "medium", "CWE-693",
+     "Confirm with curl -sI {url} and check the missing header. Test the impact: framing for clickjacking, script injection without CSP, or HTTP downgrade without HSTS.",
+     "Missing security headers make browser attacks (clickjacking, script injection, downgrade) easier.",
+     "Add the missing headers in the web server or framework configuration."),
+    (r"trace method enabled", "low", "CWE-693",
+     "Send an OPTIONS/TRACE request to the target and check whether TRACE is enabled.",
+     "Cross-site tracing can help an attacker read cookies and headers.",
+     "Disable the TRACE method on the web server."),
+    (r"tls certificate expired|legacy tls protocol|verification failed", "medium", "CWE-326",
+     "Run openssl s_client -connect <host>:443 -servername <host> and confirm the certificate or protocol problem from the evidence.",
+     "Users can be intercepted or shown certificate warnings, so traffic can be downgraded or read.",
+     "Renew the certificate, remove TLS 1.0/1.1 and keep a valid certificate chain."),
+    (r"tls certificate expiring soon|tls handshake error", "low", "CWE-326",
+     "Check the certificate expiry and handshake with openssl s_client -connect <host>:443.",
+     "An expired or weak TLS setup breaks trust and can expose traffic.",
+     "Renew certificates early and use modern TLS versions and ciphers."),
+    (r"exposed sensitive page|spring actuator|api documentation exposed|graphql endpoint exposed", "medium", "CWE-200",
+     "Open the URL from the evidence and check what information or actions it exposes. Test whether it needs authentication.",
+     "An attacker reads internal data or uses exposed API/management endpoints to reach deeper functions.",
+     "Protect these endpoints with authentication and IP allow-lists, or remove them from the public server."),
+    (r"admin/login panel found", "low", "CWE-200",
+     "Open {loc} and check the software, version and login form. Test only authorized credentials or default credentials when the goal allows it.",
+     "An attacker targets the panel with weak passwords or known bugs for that software.",
+     "Restrict the panel by IP/VPN, enable MFA and rate limiting, and keep the software patched."),
+    (r"cms version disclosed|server technology disclosed", "low", "CWE-200",
+     "Read the headers or page source from the evidence to see the exact product and version. Look up public exploits with searchsploit '<product> <version>'.",
+     "An attacker matches the version with public CVEs and targets the known weakness.",
+     "Hide version banners and keep the software patched."),
+    (r"crossdomain\.xml", "low", "CWE-942",
+     "Open /crossdomain.xml and check which domains are allowed.",
+     "A permissive policy lets other sites read responses.",
+     "Restrict the allowed domains list or remove the file."),
+]
+
+_CATEGORY_FALLBACK = {
+    "Injection": ("high", "CWE-74",
+                  "Reproduce the request from the evidence and confirm the response marker or timing difference.",
+                  "An attacker changes how the server processes input and can reach data or code.",
+                  "Validate and encode input on the server, use safe APIs and least-privilege settings."),
+    "Access Control": ("medium", "CWE-284",
+                       "Repeat the request from the evidence with another session or object reference to confirm the missing check.",
+                       "An attacker reaches functions or data that should need higher permission.",
+                       "Enforce authorization on the server for every request and deny by default."),
+    "Information Disclosure": ("low", "CWE-200",
+                               "Open the URL from the evidence and check what the response reveals without authentication.",
+                               "An attacker uses the leaked information to plan a deeper attack.",
+                               "Remove the public exposure and require authentication."),
+    "Security Configuration": ("low", "CWE-693",
+                               "Confirm the settings from the evidence and test the impact on an authorized test account.",
+                               "Weak configuration gives an attacker extra options.",
+                               "Apply the security hardening setting from the evidence and re-test."),
+    "Authentication": ("medium", "CWE-287",
+                       "Repeat the login step from the evidence and confirm the weak behavior.",
+                       "An attacker can get into an account without valid credentials.",
+                       "Add strong authentication, MFA, rate limiting and lockout."),
+    "Information": ("info", "",
+                    "Review the evidence in the tool log.",
+                    "This is an observation from the scan.",
+                    "Review and harden if it exposes more than intended."),
+}
+
+
+def _meta_for(category, title, url, location):
+    """Severity, CWE and readable explanation for one vulnscan finding."""
+    for rx, sev, cwe, how, impact, fix in _META_RULES:
+        if re.search(rx, title or "", re.I):
+            return (sev, cwe,
+                    how.replace("{url}", url).replace("{loc}", location),
+                    impact, fix)
+    sev, cwe, how, impact, fix = _CATEGORY_FALLBACK.get(
+        category, _CATEGORY_FALLBACK["Information"])
+    return sev, cwe, how.replace("{url}", url).replace("{loc}", location), impact, fix
+
+
+def _emit_panel_findings(jid, job, tasks, url, findings):
+    """Store every detected weakness in the Findings panel (live event + DB)."""
+    count = 0
+    for f in findings:
+        title = str(f.get("title") or "").strip()
+        if not title or _PANEL_SKIP_RE.search(title):
+            continue
+        category = str(f.get("category") or "Information")
+        detail = str(f.get("detail") or "").strip()
+        location = str(f.get("url") or url)
+        sev, cwe, how, impact, fix = _meta_for(category, title, url, location)
+        payload = {
+            "title": title, "severity": sev, "category": category,
+            "target": url, "location": location, "cwe": cwe,
+            "description": detail or title, "evidence": detail or title,
+            "how_to_use": how, "impact": impact, "remediation": fix,
+        }
+        stored = findings_mod.emit_finding(jid, job, tasks, payload, target=url, tool="vulnscan")
+        if stored:
+            f["id"] = stored.get("id")
+            count += 1
+    if count:
+        tasks.log(jid, f"\n[+] {count} finding(s) recorded in the Findings panel.\n")
+    return count
 
 
 def _log(tasks, jid, msg):
@@ -945,9 +1121,12 @@ def run(jid, job, tasks, params):
     tasks.log(jid, f"[*] Depth: {depth} | default-credential check: "
                    f"{'ON' if do_creds else 'OFF'} | IDOR check: {'ON' if do_idor else 'OFF'}\n")
     tasks.log(jid, "[*] Non-destructive checks only - no payloads that modify or damage data.\n")
-    client = httpx.Client(headers={"User-Agent": UA}, timeout=12,
-                          follow_redirects=True, verify=False,
-                          http2=True)
+    try:
+        client = httpx.Client(headers={"User-Agent": UA}, timeout=12,
+                              follow_redirects=True, verify=False, http2=True)
+    except Exception:  # h2 package missing: run over HTTP/1.1
+        client = httpx.Client(headers={"User-Agent": UA}, timeout=12,
+                              follow_redirects=True, verify=False)
 
     # --- 1. baseline request + header audit ---
     base = None
@@ -1060,6 +1239,9 @@ def run(jid, job, tasks, params):
         _test_cors(client, url, findings)
         _test_forms_csrf(client, base, findings, url)
 
+    # --- store findings in the Findings panel (live + saved) ---
+    _emit_panel_findings(jid, job, tasks, url, findings)
+
     # --- AI analysis ---
     summary = _analyse(findings, url, tasks, jid)
 
@@ -1079,7 +1261,7 @@ def run(jid, job, tasks, params):
             if f["category"] not in seen_cats:
                 seen_cats.append(f["category"])
                 lines.append(f"\n--- {f['category'].upper()} ---")
-            lines.append(f"* {f['title']}")
+            lines.append(f"* {f['title']}" + (f" [#{f['id']}]" if f.get("id") else ""))
             if f.get("url"):
                 lines.append(f"  URL: {f['url']}")
             if f.get("detail"):

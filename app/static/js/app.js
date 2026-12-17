@@ -2119,7 +2119,11 @@ async function sendChat(message, toolContext) {
   const sendBtn = $("#chatSend");
   if (sendBtn) sendBtn.disabled = true;
   const box = $("#chatMessages");
-  if (!state.chatSessionId) box.innerHTML = "";
+  if (!state.chatSessionId) {
+    box.innerHTML = "";
+    state.chatFindings = [];
+    renderFindings();
+  }
   const userEl = document.createElement("div");
   userEl.className = "chat-msg user";
   userEl.innerHTML = `<div class="chat-role">You</div>${esc(text)}`;
@@ -2219,7 +2223,11 @@ async function sendAgent(goal) {
   if (!text || state.chatSending) return;
   setAgentBusy(true);
   const box = $("#chatMessages");
-  if (!state.chatSessionId) box.innerHTML = "";
+  if (!state.chatSessionId) {
+    box.innerHTML = "";
+    state.chatFindings = [];
+    renderFindings();
+  }
   const userEl = document.createElement("div");
   userEl.className = "chat-msg user";
   userEl.innerHTML = `<div class="chat-role">You</div>${esc(text)}`;
