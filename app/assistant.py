@@ -22,9 +22,9 @@ _GREETING_RE = re.compile(
     r"good\s+(morning|afternoon|evening)|thanks?|thank\s+you|ok|okay|test)"
     r"[\s!.,?]*$", re.I)
 
-_HISTORY_MESSAGES = 12
-_HISTORY_CHARS = 3500
-_TOOL_OUTPUT_CHARS = 8000
+_HISTORY_MESSAGES = 30
+_HISTORY_CHARS = 12000
+_TOOL_OUTPUT_CHARS = 40000
 
 
 def _offline_reply(error=""):
@@ -47,6 +47,7 @@ def _offline_reply(error=""):
         "Get a free Gemini key at https://aistudio.google.com/apikey (or Groq / OpenRouter) and save it in **Settings**.",
         "",
         "In **Auto** mode I try OpenCode Big Pickle first, then local Ollama, then the free cloud providers.",
+        "If OpenCode's free daily limit is used up, HOMAND retries and moves to the next provider automatically.",
     ]
     if error:
         lines += ["", f"_Last error: {error[:300]}_"]
@@ -242,9 +243,9 @@ def chat(cfg, history, message, tool_context=None, known_tools=None, on_delta=No
 
     system_prompt = build_system_prompt()
     if on_delta is not None and hasattr(engine, "stream"):
-        text = engine.stream(system_prompt, prompt, on_delta, timeout=150)
+        text = engine.stream(system_prompt, prompt, on_delta, timeout=300)
     else:
-        text = engine.generate(system_prompt, prompt, json_mode=False, timeout=150)
+        text = engine.generate(system_prompt, prompt, json_mode=False, timeout=300)
     if not text:
         err = getattr(engine, "error", "") or "AI provider did not answer"
         return {"reply": _offline_reply(err), "actions": [], "ai_available": False,

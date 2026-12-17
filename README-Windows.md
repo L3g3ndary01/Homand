@@ -27,10 +27,12 @@ with the full HOMAND interface. It does **not** open a console window and does
      newer; if it shows version 1, run `opencode upgrade --major` once.
    - Keep **AI Provider = OpenCode - Big Pickle** and press **Test AI connection**.
      A green `Working: Big Pickle (OpenCode) answered "OK"` means the AI is ready.
-   - OpenCode runs in a locked-down text-only mode (no shell, no file edits, no web tools).
-   - If OpenCode is missing, HOMAND falls back to **Local AI (Ollama)** (install from
-     ollama.com, run `ollama pull qwen2.5:7b`) or a free cloud key (Gemini, Groq,
-     OpenRouter, DeepSeek).
+   - Autopilot has no step limit: **Max steps = 0** means keep going until your goal is
+     done or you press **Stop**. OpenCode retries short network errors and tries another free
+     OpenCode model if the chosen one is retired.
+   - If OpenCode is missing, offline or out of its free daily limit, HOMAND falls back to
+     **Local AI (Ollama)** (install from ollama.com, run `ollama pull qwen2.5:7b`) or a free
+     cloud key (Gemini, Groq, OpenRouter, DeepSeek).
 5. **Allow PC control** (Settings) lets the Autopilot open apps, files, folders and
    links on this PC and run guarded local commands. Keep it on for your own desktop,
    and turn it off if other people can reach this HOMAND instance.

@@ -210,8 +210,8 @@
             <input type="checkbox" id="chatAutoMode" checked>
             <span><b>Autopilot</b> - I run the HOMAND tools myself, read the output and repeat until your goal is done</span>
           </label>
-          <label class="muted small agent-steps-label">Max steps
-            <input type="number" id="agentMaxSteps" class="input small-input" min="1" max="16" value="8">
+          <label class="muted small agent-steps-label">Max steps (0 = no limit)
+            <input type="number" id="agentMaxSteps" class="input small-input" min="0" max="500" value="0" title="0 means no step limit: Autopilot keeps going until the goal is done or you press Stop">
           </label>
         </div>
         <div class="chat-input-row">
@@ -250,7 +250,7 @@
         <p class="muted small"><b>OpenCode Big Pickle</b> is the default: it uses the <code>opencode</code> program already installed on your PC (free, no API key) and is the strongest model here. If OpenCode or any chosen provider is offline, HOMAND tries the next provider in order, so a quota limit or outage never stops a scan or chat. Without any AI provider, HOMAND falls back to built-in summaries.</p>
         <div class="panel inner">
           <h4>OpenCode - Big Pickle (recommended, free)</h4>
-          <p class="muted small">HOMAND runs your installed <code>opencode</code> with the free <b>Big Pickle</b> reasoning model. It needs OpenCode 2 or newer. HOMAND starts it in a locked-down text-only mode in an empty work folder: the model cannot run commands, read files or change anything on your PC. If OpenCode is not found, HOMAND falls back to the next provider.</p>
+          <p class="muted small">HOMAND runs your installed <code>opencode</code> with the free <b>Big Pickle</b> reasoning model. It needs OpenCode 2 or newer. The model plans and answers; HOMAND's own tools (webhunt, appscan, PC Control and the rest) do the work on your PC. HOMAND retries short network errors, tries another free OpenCode model if the chosen one is retired, and falls back to the next provider if OpenCode is missing or its free daily limit is used up. There is no step limit in Autopilot.</p>
           <label class="field">OpenCode model
             <input id="setOpencodeModel" class="input" value="opencode/big-pickle" placeholder="opencode/big-pickle" autocomplete="off">
           </label>

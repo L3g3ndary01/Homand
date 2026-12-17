@@ -116,7 +116,7 @@ Every scan is saved with its photos and artifacts and can be reopened in one cli
 |------------|------|
 | Frontend   | HTML5, CSS3, JavaScript (dark SPA), SVG |
 | Backend    | Python, FastAPI (REST + WebSockets) |
-| AI         | OpenCode Big Pickle first (uses the installed `opencode` program, locked to text-only), then local Ollama, then Gemini / Groq / OpenRouter / DeepSeek fallback |
+| AI         | OpenCode Big Pickle first (uses the installed `opencode` program), with automatic retry, free-model fallback and provider fallback; then local Ollama, then Gemini / Groq / OpenRouter / DeepSeek |
 | Database   | SQLite |
 | Libraries  | httpx, beautifulsoup4, phonenumbers, python-whois, dnspython |
 
@@ -170,11 +170,19 @@ OpenCode for a limited time and needs **OpenCode 2 or newer**.
 2. Open **Settings → AI Provider** and keep **OpenCode - Big Pickle** (this is the default).
 3. Press **Test AI connection**. A working engine replies with a green `Working: Big Pickle (OpenCode) answered "OK"`.
 
-HOMAND starts `opencode run` in an empty work folder with a locked-down, text-only agent:
-the model has no shell, no file edits, no web tools and no sub-agent access. If OpenCode is
-not found or offline, HOMAND falls back to the next provider. You can also set an explicit
-`opencode.exe` / `opencode.cmd` path or another model ID (run `opencode models` to list them)
-in Settings.
+HOMAND starts `opencode run` in an empty work folder with a text-only agent: the model
+plans and answers, and HOMAND's own tools (webhunt, appscan, PC Control and the rest) do the
+work. HOMAND retries short network errors, tries another free OpenCode model when the chosen
+one is retired, and falls back to the next provider if OpenCode is missing, offline or out of
+free quota for the day. You can also set an explicit `opencode.exe` / `opencode.cmd` path or
+another model ID (run `opencode models` to list them) in Settings.
+
+**HOMAND adds no caps of its own:** Autopilot has no step limit (0 = keep going until the goal
+is done or you press Stop), long chats keep 30 messages of history, tool output is passed to
+the model up to 40,000 characters, and long Big Pickle answers can take up to 10 minutes
+before HOMAND reports a timeout. OpenCode's free daily limit is set by OpenCode's servers and
+HOMAND cannot raise it; when it runs out, add a backup provider (Local AI or a free API key)
+and HOMAND switches to it automatically.
 
 ### Option B — Local AI (free, private, works offline)
 

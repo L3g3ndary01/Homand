@@ -39,13 +39,14 @@ _ADVISORY_RE = re.compile(
     r"what is|what are|why\b|explain|which homand tool|guide|checklist|"
     r"compare|difference between)\b", re.I)
 
-DEFAULT_STEPS = 8
-MAX_STEPS = 16
-_STEP_OUTPUT_CHARS = 4500
-_PROMPT_OUTPUT_BUDGET = 16000
-_HISTORY_MESSAGES = 8
-_HISTORY_CHARS = 1500
-_FINDINGS_IN_PROMPT = 40
+DEFAULT_STEPS = 0          # 0 = no step limit: run until the AI marks the goal done
+MAX_STEPS = 500            # safety ceiling used only when steps run away
+_HARD_STEP_CAP = 500       # stop an unlimited run after this many steps
+_STEP_OUTPUT_CHARS = 20000
+_PROMPT_OUTPUT_BUDGET = 80000
+_HISTORY_MESSAGES = 20
+_HISTORY_CHARS = 8000
+_FINDINGS_IN_PROMPT = 100
 
 _NO_BLOCK_NOTE = (
     "Your previous reply had no valid JSON plan. You MUST reply with exactly one "
@@ -166,8 +167,8 @@ def _stringify_final(val, depth=0):
 
 def normalize_plan(plan, known_tools, clean=""):
     plan = plan if isinstance(plan, dict) else {}
-    thought = str(plan.get("thought") or "").strip()[:1500]
-    message = str(plan.get("message") or plan.get("summary") or "").strip()[:1200]
+    thought = str(plan.get("thought") or "").strip()[:4000]
+    message = str(plan.get("message") or plan.get("summary") or "").strip()[:4000]
     raw_actions = plan.get("actions")
     if raw_actions is None:
         raw_actions = plan.get("actions_list")
@@ -180,7 +181,7 @@ def normalize_plan(plan, known_tools, clean=""):
             final = _stringify_final(plan.get(key))
             if final:
                 break
-    final = final[:20000]
+    final = final[:60000]
     if "done" in plan:
         done = bool(plan.get("done"))
     else:
@@ -274,8 +275,10 @@ def _step_prompt(goal, history_block, runs, findings, step, max_steps, last_note
     parts += [f"AUTOPILOT RUN SO FAR ({len(runs)} tool run(s)):", _format_runs(runs), ""]
     if last_note:
         parts += [f"IMPORTANT: {last_note}", ""]
+    where = (f"You are on step {step} of {max_steps}." if max_steps
+             else f"You are on step {step}. There is no step limit - keep going until the goal is complete.")
     parts.append(
-        f"You are on step {step} of {max_steps}. Decide the next action and reply with "
+        f"{where} Decide the next action and reply with "
         "exactly one ```homand-agent``` JSON block. If the goal is complete, set done=true "
         "with the full report in final and an empty actions list."
     )
@@ -348,10 +351,10 @@ def _synthesize_report(engine, goal, runs, findings, emit):
     )
     if emit:
         emit({"type": "agent_delta", "text": "", "slot": "report", "reset": True})
-    text = engine.stream(system, prompt, (lambda piece: emit({"type": "agent_delta", "text": piece, "slot": "report"}) if emit else None), timeout=150)
+    text = engine.stream(system, prompt, (lambda piece: emit({"type": "agent_delta", "text": piece, "slot": "report"}) if emit else None), timeout=300)
     text = (text or "").strip()
     if not text:
-        text = engine.generate(system, prompt, timeout=150)
+        text = engine.generate(system, prompt, timeout=300)
     if text:
         text = str(text).strip()
         if _looks_like_json(text):
@@ -369,7 +372,7 @@ def _direct_answer(engine, goal, history_block, emit):
         if emit:
             emit({"type": "agent_delta", "text": piece, "slot": "report"})
 
-    text = engine.stream(system, prompt, on_delta, timeout=150)
+    text = engine.stream(system, prompt, on_delta, timeout=300)
     if not text:
         return ""
     clean, _actions = _extract_actions(text, set())
@@ -379,7 +382,14 @@ def _direct_answer(engine, goal, history_block, emit):
 def run_agent(job_id, job, cfg, session_id, history, goal, known_tools, run_tool,
               max_steps=DEFAULT_STEPS):
     """Run the autonomous loop inside an existing agent job (background thread)."""
-    max_steps = max(1, min(MAX_STEPS, int(max_steps or DEFAULT_STEPS)))
+    try:
+        want = int(max_steps)
+    except (TypeError, ValueError):
+        want = DEFAULT_STEPS
+    if want < 0:
+        want = 0
+    # 0 means no step limit: keep going until the AI marks the goal done or the user stops.
+    max_steps = min(MAX_STEPS, want) if want else 0
 
     def emit(ev):
         tm.emit(job_id, ev)
@@ -429,7 +439,9 @@ def run_agent(job_id, job, cfg, session_id, history, goal, known_tools, run_tool
         system = build_agent_prompt()
         last_plan_note = ""
 
-        for step in range(1, max_steps + 1):
+        step = 0
+        while True:
+            step += 1
             if job.get("cancel"):
                 status = "cancelled"
                 final_reply = "Stopped by user before the goal was finished." + _runs_summary(runs)
@@ -447,7 +459,7 @@ def run_agent(job_id, job, cfg, session_id, history, goal, known_tools, run_tool
                 emit({"type": "agent_thinking", "step": step})
                 prompt = _step_prompt(goal, history_block, runs, list(job.get("_findings") or []),
                                       step, max_steps, last_note)
-                text = engine.generate(system, prompt, timeout=150)
+                text = engine.generate(system, prompt, timeout=300)
                 if not text:
                     ai_error = getattr(engine, "error", "") or "AI provider did not answer"
                     last_note = ""
@@ -538,11 +550,18 @@ def run_agent(job_id, job, cfg, session_id, history, goal, known_tools, run_tool
                 status = "cancelled"
                 final_reply = "Stopped by user before the goal was finished." + _runs_summary(runs)
                 break
-        else:
-            synth = _synthesize_report(engine, goal, runs, list(job.get("_findings") or []), emit)
-            final_reply = synth or _fallback_report(
-                goal, runs, list(job.get("_findings") or []),
-                f"Autopilot reached the step limit ({max_steps} steps) before the AI marked the goal done.")
+            if max_steps and step >= max_steps:
+                synth = _synthesize_report(engine, goal, runs, list(job.get("_findings") or []), emit)
+                final_reply = synth or _fallback_report(
+                    goal, runs, list(job.get("_findings") or []),
+                    f"Autopilot reached the step limit ({max_steps} steps) before the AI marked the goal done.")
+                break
+            if not max_steps and step >= _HARD_STEP_CAP:
+                synth = _synthesize_report(engine, goal, runs, list(job.get("_findings") or []), emit)
+                final_reply = synth or _fallback_report(
+                    goal, runs, list(job.get("_findings") or []),
+                    f"Autopilot stopped after {step} steps before the AI marked the goal done.")
+                break
     except Exception as e:  # noqa
         status = "failed"
         final_reply = f"Autopilot stopped because of an internal error: {e}" + _runs_summary(runs)

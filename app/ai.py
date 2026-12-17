@@ -179,7 +179,7 @@ def _stream_openai_compat(url, api_key, model, system, user, on_delta, timeout):
 _OPENCODE_DIR = Path(__file__).resolve().parent.parent / "data" / "opencode_sandbox"
 _OPENCODE_DEFAULT_MODEL = "opencode/big-pickle"
 _OPENCODE_AGENT = "homand"
-_OPENCODE_TIMEOUT = 240
+_OPENCODE_TIMEOUT = 600
 _OPENCODE_AGENT_SYSTEM = (
     "You are the AI assistant built into the HOMAND desktop app. "
     "Answer the user's message directly, completely and professionally in plain text or Markdown. "
@@ -190,6 +190,18 @@ _OPENCODE_DENY = ("shell", "edit", "webfetch", "websearch", "task", "subagent",
                   "glob", "grep", "todowrite", "skill", "lsp")
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _OPENCODE_CACHE = {}
+_OPENCODE_FREE_CACHE = {}
+_OPENCODE_RETRY_DELAYS = (2, 6)
+_OPENCODE_QUOTA_RE = re.compile(
+    r"free usage (?:exceeded|limit)|used today'?s free|free messages|subscribe to go|"
+    r"free[- ]tier.{0,40}(?:limit|exceeded|used up)|usage limit|quota", re.I)
+_OPENCODE_TRANSIENT_RE = re.compile(
+    r"rate limit|too many requests|try again later|temporarily|overloaded|"
+    r"timed? ?out|timeout|econnreset|econnrefused|fetch failed|network error|"
+    r"service unavailable|\b(?:429|500|502|503|504|529)\b", re.I)
+_OPENCODE_MODEL_MISSING_RE = re.compile(
+    r"model unavailable|model not found|no such model|unknown model|does not offer", re.I)
+_LAST_OPENCODE_USED = {"model": ""}
 
 
 def _strip_ansi(text):
@@ -373,6 +385,36 @@ def opencode_info(explicit="", refresh=False):
     return dict(info)
 
 
+def _is_opencode_free_model(model):
+    m = str(model or "").lower()
+    return m == _OPENCODE_DEFAULT_MODEL or m.endswith("-free")
+
+
+def opencode_free_models(exe, refresh=False):
+    """Return the free OpenCode model IDs (Big Pickle first) from `opencode models`."""
+    key = str(exe or "")
+    now = time.time()
+    cached = _OPENCODE_FREE_CACHE.get(key)
+    if cached and not refresh and now - cached.get("ts", 0) < 900:
+        return list(cached.get("models") or [])
+    models = []
+    try:
+        r = _exec_opencode(key, ["models"], 20)
+        for raw in (_decode(r.stdout) + "\n" + _decode(r.stderr)).splitlines():
+            line = _strip_ansi(raw).strip()
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.:+-]+", line):
+                continue
+            if line == _OPENCODE_DEFAULT_MODEL or (
+                    line.startswith("opencode/") and line.lower().endswith("-free")):
+                if line not in models:
+                    models.append(line)
+    except Exception:  # noqa
+        models = []
+    models.sort(key=lambda m: (m != _OPENCODE_DEFAULT_MODEL, m))
+    _OPENCODE_FREE_CACHE[key] = {"ts": now, "models": models}
+    return list(models)
+
+
 def _ensure_opencode_sandbox(use_agent=True):
     """Create an empty work folder with a locked-down OpenCode agent config."""
     d = _OPENCODE_DIR
@@ -414,12 +456,22 @@ def _ensure_opencode_sandbox(use_agent=True):
 def _friendly_opencode_error(msg, model=""):
     s = re.sub(r"\s+", " ", _strip_ansi(msg)).strip()
     low = s.lower()
+    if _OPENCODE_QUOTA_RE.search(low) and not (
+            "free tier can only be used" in low or "no longer supports free models" in low):
+        hint = ""
+        m = re.search(r"reset[s]?\s+(?:at\s+)?([^.\n;]{1,80})", s, re.I)
+        if m:
+            hint = f" (resets {m.group(1).strip()})"
+        return ("OpenCode's free daily limit is used up for now" + hint + ". HOMAND uses your next "
+                "AI provider automatically when one is set up (Local AI / Ollama or a free API key "
+                "in Settings). Otherwise wait for the reset or switch provider in Settings.")
     if "free tier can only be used" in low or ("free models" in low and "opencode" in low):
         return ("OpenCode refused the free model. Run `opencode upgrade` in a terminal, then "
                 "`opencode auth login opencode` if it still fails.")
-    if "1.18.0 or newer" in low or "required to use the free tier" in low:
+    if ("1.18.0 or newer" in low or "required to use the free tier" in low
+            or "no longer supports free models" in low):
         return "Your OpenCode is too old for the free Big Pickle model. Run `opencode upgrade` in a terminal."
-    if "model unavailable" in low or "model not found" in low or "no such model" in low:
+    if _OPENCODE_MODEL_MISSING_RE.search(low):
         return (f"OpenCode does not offer the model '{model}'. Run `opencode models` in a terminal "
                 "to see the available models, then set it in Settings.")
     if "not logged in" in low or "unauthorized" in low or " 401" in low:
@@ -451,7 +503,7 @@ def _opencode_generate(model, system, user, on_delta=None, timeout=None, json_mo
     plain_full = ("Do not call tools, run commands, read files or browse the web. Reply directly with the answer.\n\n" + full)
     limit = max(_OPENCODE_TIMEOUT, int(timeout or 0))
 
-    def _args(agent_on):
+    def _args(agent_on, model_id):
         a = ["run"]
         if flags.get("standalone", major >= 2):
             a.append("--standalone")
@@ -460,15 +512,15 @@ def _opencode_generate(model, system, user, on_delta=None, timeout=None, json_mo
         if agent_on:
             a += ["--agent", _OPENCODE_AGENT]
         if flags.get("model", True):
-            a += ["--model", model]
+            a += ["--model", model_id]
         if use_json:
             a += ["--format", "json"]
         return a
 
-    def _run(agent_on):
+    def _run(agent_on, model_id):
         prompt = full if agent_on else plain_full
         try:
-            r = _exec_opencode(info["path"], _args(agent_on), limit,
+            r = _exec_opencode(info["path"], _args(agent_on, model_id), limit,
                                cwd=str(sandbox) if sandbox else None,
                                stdin_bytes=prompt.encode("utf-8"))
         except subprocess.TimeoutExpired:
@@ -515,18 +567,53 @@ def _opencode_generate(model, system, user, on_delta=None, timeout=None, json_mo
             return "", msg
         return answer, ""
 
-    answer, err = _run(use_agent)
-    if not answer and use_agent and err:
-        # Old or unusual OpenCode config: retry once without the custom agent.
-        low = err.lower()
-        if any(w in low for w in ("agent", "config", "unknown", "unexpected", "invalid")):
-            answer, err2 = _run(False)
-            if answer:
-                err = ""
-            else:
+    def _attempt(agent_on, model_id):
+        answer, err = _run(agent_on, model_id)
+        if not answer and use_agent and err:
+            # Old or unusual OpenCode config: retry once without the custom agent.
+            low = err.lower()
+            if any(w in low for w in ("agent", "config", "unknown", "unexpected", "invalid")):
+                answer, err2 = _run(False, model_id)
+                if answer:
+                    return answer, ""
                 err = err2 or err
+        return answer, err
+
+    def _attempt_with_retry(agent_on, model_id):
+        answer, err = _attempt(agent_on, model_id)
+        if answer:
+            return answer, ""
+        # A used-up free quota will not clear in a few seconds: do not retry it.
+        if _OPENCODE_QUOTA_RE.search(err or ""):
+            return "", err
+        for delay in _OPENCODE_RETRY_DELAYS:
+            if not _OPENCODE_TRANSIENT_RE.search(err or ""):
+                break
+            time.sleep(delay)
+            answer, err2 = _attempt(agent_on, model_id)
+            if answer:
+                return answer, ""
+            err = err2 or err
+        return "", err
+
+    answer, err = _attempt_with_retry(use_agent, model)
+    used_model = model
+    if (not answer and _is_opencode_free_model(model)
+            and _OPENCODE_MODEL_MISSING_RE.search(err or "")):
+        # Free models come and go. Try the other free models before giving up.
+        alts = [m for m in opencode_free_models(info["path"]) if m.lower() != model.lower()]
+        for alt in alts[:3]:
+            alt_answer, alt_err = _attempt_with_retry(use_agent, alt)
+            if alt_answer:
+                answer, err, used_model = alt_answer, "", alt
+                break
+            if _OPENCODE_QUOTA_RE.search(alt_err or ""):
+                err = alt_err
+                break
+            err = alt_err or err
     if not answer:
         raise RuntimeError(_friendly_opencode_error(err, model))
+    _LAST_OPENCODE_USED["model"] = used_model
     if on_delta:
         try:
             on_delta(answer)
@@ -623,13 +710,17 @@ class AIEngine:
                 config["response_mime_type"] = "application/json"
             gen_config = _types.GenerateContentConfig(**config)
             contents = [system, user] if system else [user]
-            return _call_gemini(self._client, model, contents, gen_config, _AI_CALL_TIMEOUT).text
+            return _call_gemini(self._client, model, contents, gen_config,
+                                timeout or _AI_CALL_TIMEOUT).text
         if provider == "groq":
-            return _call_openai_compat(_GROQ_URL, key, model, system, user, json_mode, _AI_CALL_TIMEOUT)
+            return _call_openai_compat(_GROQ_URL, key, model, system, user, json_mode,
+                                        timeout or _AI_CALL_TIMEOUT)
         if provider == "openrouter":
-            return _call_openai_compat(_OPENROUTER_URL, key, model, system, user, json_mode, _AI_CALL_TIMEOUT)
+            return _call_openai_compat(_OPENROUTER_URL, key, model, system, user, json_mode,
+                                        timeout or _AI_CALL_TIMEOUT)
         if provider == "deepseek":
-            return _call_openai_compat(_DEEPSEEK_URL, key, model, system, user, json_mode, _AI_CALL_TIMEOUT)
+            return _call_openai_compat(_DEEPSEEK_URL, key, model, system, user, json_mode,
+                                        timeout or _AI_CALL_TIMEOUT)
         raise RuntimeError(f"unknown provider {provider}")
 
     def generate(self, system_prompt, user_prompt, json_mode=False, timeout=None):
@@ -650,6 +741,8 @@ class AIEngine:
             try:
                 text = self._call(provider, system_prompt, user_prompt, json_mode, timeout)
                 if text:
+                    if provider == "opencode":
+                        model = _LAST_OPENCODE_USED.get("model") or model
                     self.last_provider = provider
                     self.last_model = model
                     self.error = None
@@ -731,6 +824,8 @@ class AIEngine:
                         if text:
                             _delta(text)
                 if text:
+                    if provider == "opencode":
+                        model = _LAST_OPENCODE_USED.get("model") or model
                     self.last_provider = provider
                     self.last_model = model
                     self.error = None

@@ -680,7 +680,7 @@ def assistant_delete_session(sid: int):
 
 @app.post("/api/assistant/chat")
 def assistant_chat(body: dict):
-    message = str(body.get("message") or "").strip()[:6000]
+    message = str(body.get("message") or "").strip()[:40000]
     if not message:
         raise HTTPException(400, "Empty message")
     session_id = body.get("session_id")
@@ -691,7 +691,7 @@ def assistant_chat(body: dict):
     session = db.get_chat_session(session_id) if session_id else None
     if session_id and session is None:
         session_id = None
-    history = session["messages"][-12:] if session else []
+    history = session["messages"][-30:] if session else []
 
     tool_context = body.get("tool_context")
     if isinstance(tool_context, dict):
@@ -699,7 +699,7 @@ def assistant_chat(body: dict):
         tool_context = {
             "tool": str(tool_context.get("tool") or "")[:40],
             "params": params_in if isinstance(params_in, dict) else {},
-            "output": str(tool_context.get("output") or "")[:8000],
+            "output": str(tool_context.get("output") or "")[:40000],
         }
     else:
         tool_context = None
@@ -726,7 +726,7 @@ def assistant_chat(body: dict):
 @app.post("/api/assistant/chat/start")
 def assistant_chat_start(body: dict):
     """Start a streaming chat reply. Events: chat_delta (text), chat_final (result)."""
-    message = str(body.get("message") or "").strip()[:6000]
+    message = str(body.get("message") or "").strip()[:40000]
     if not message:
         raise HTTPException(400, "Empty message")
     session_id = body.get("session_id")
@@ -737,14 +737,14 @@ def assistant_chat_start(body: dict):
     session = db.get_chat_session(session_id) if session_id else None
     if session_id and session is None:
         session_id = None
-    history = session["messages"][-12:] if session else []
+    history = session["messages"][-30:] if session else []
     tool_context = body.get("tool_context")
     if isinstance(tool_context, dict):
         params_in = tool_context.get("params")
         tool_context = {
             "tool": str(tool_context.get("tool") or "")[:40],
             "params": params_in if isinstance(params_in, dict) else {},
-            "output": str(tool_context.get("output") or "")[:8000],
+            "output": str(tool_context.get("output") or "")[:40000],
         }
     else:
         tool_context = None
@@ -795,7 +795,7 @@ def assistant_chat_start(body: dict):
 def assistant_autopilot(body: dict):
     """Start the autonomous agent: it plans, runs tools, observes and repeats."""
     _require_consent()
-    goal = str(body.get("goal") or body.get("message") or "").strip()[:6000]
+    goal = str(body.get("goal") or body.get("message") or "").strip()[:40000]
     if not goal:
         raise HTTPException(400, "Empty goal")
     session_id = body.get("session_id")
@@ -806,12 +806,17 @@ def assistant_autopilot(body: dict):
     session = db.get_chat_session(session_id) if session_id else None
     if session_id and session is None:
         session_id = None
-    history = session["messages"][-12:] if session else []
-    try:
-        max_steps = int(body.get("max_steps") or agent_mod.DEFAULT_STEPS)
-    except (TypeError, ValueError):
+    history = session["messages"][-30:] if session else []
+    raw_steps = body.get("max_steps")
+    if raw_steps in (None, ""):
         max_steps = agent_mod.DEFAULT_STEPS
-    max_steps = max(1, min(agent_mod.MAX_STEPS, max_steps))
+    else:
+        try:
+            max_steps = int(raw_steps)
+        except (TypeError, ValueError):
+            max_steps = agent_mod.DEFAULT_STEPS
+    # 0 = no step limit; explicit limits are respected up to the safety ceiling.
+    max_steps = max(0, min(agent_mod.MAX_STEPS, max_steps))
     if session_id is None:
         title = " ".join(goal.split())[:70] or "Autopilot"
         session_id = db.create_chat_session(title)

@@ -2271,8 +2271,8 @@ async function sendAgent(goal) {
   try {
     const body = { goal: text };
     if (state.chatSessionId) body.session_id = state.chatSessionId;
-    const ms = parseInt(($("#agentMaxSteps") || {}).value || "8", 10);
-    if (ms) body.max_steps = Math.max(1, Math.min(16, ms));
+    const ms = parseInt(($("#agentMaxSteps") || {}).value || "0", 10);
+    if (!Number.isNaN(ms)) body.max_steps = Math.max(0, Math.min(500, ms));
     const r = await api("/api/assistant/autopilot", { method: "POST", body });
     state.chatSessionId = r.session_id;
     state.chatAgentJob = r.job_id;
