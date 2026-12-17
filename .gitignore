@@ -25,3 +25,5 @@ dist/*
 # OS junk
 .DS_Store
 *.swp
+
+data/opencode_sandbox/

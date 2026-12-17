@@ -583,7 +583,7 @@ function renderCandidates(results, scanId) {
     heading.className = "muted";
     heading.textContent = results.ai_available
       ? `AI grouped ${results.candidates.length} candidate account(s) into ${groups.length} potential identit${groups.length === 1 ? "y" : "ies"}.`
-      : `AI is offline (no local model or API key) - all candidates grouped together. Add a local Ollama model or a free key in Settings for smart grouping.`;
+      : `AI is offline (no OpenCode, local model or API key) - all candidates grouped together. Install OpenCode (Big Pickle) or add another provider in Settings for smart grouping.`;
     groupsEl.appendChild(heading);
     groups.forEach((g, i) => {
       const accs = (g.accounts || []).length;
@@ -1968,7 +1968,7 @@ function renderChatMessages(messages, pendingText) {
   if (!box) return;
   state.chatActions = [];
   if (!messages || !messages.length) {
-    box.innerHTML = `<div class="chat-welcome"><b>HOMAND Copilot</b><br>Tell me what you want to do. Try: <i>"Hunt this website for vulnerabilities and check the apps on it: https://your-site.example"</i>.<br><br>In <b>Autopilot</b> mode I plan the work, run the HOMAND tools myself (web hunt, app analysis, scans and more), read the real output, dig deeper into every finding, and keep trying until your goal is done. Confirmed vulnerabilities appear in the <b>Findings</b> panel below in real time - click one for the full explanation. I can also open apps, files, folders and links on this computer (PC Control). Press <b>Stop</b> at any time.<br><br>Turn Autopilot off to only chat and get advice with pre-filled tool settings. I use your local AI (Ollama) first, then free cloud keys.</div>`;
+    box.innerHTML = `<div class="chat-welcome"><b>HOMAND Copilot</b><br>Tell me what you want to do. Try: <i>"Hunt this website for vulnerabilities and check the apps on it: https://your-site.example"</i>.<br><br>In <b>Autopilot</b> mode I plan the work, run the HOMAND tools myself (web hunt, app analysis, scans and more), read the real output, dig deeper into every finding, and keep trying until your goal is done. Confirmed vulnerabilities appear in the <b>Findings</b> panel below in real time - click one for the full explanation. I can also open apps, files, folders and links on this computer (PC Control). Press <b>Stop</b> at any time.<br><br>Turn Autopilot off to only chat and get advice with pre-filled tool settings. I use OpenCode Big Pickle first (through your installed opencode), then local Ollama and free cloud keys.</div>`;
   } else {
     box.innerHTML = messages.map((m) => {
       if (m.role === "user") {
@@ -2071,7 +2071,7 @@ async function sendChat(message, toolContext) {
   box.appendChild(userEl);
   box.insertAdjacentHTML("beforeend", `<div id="chatPending" class="chat-msg assistant pending"><div class="chat-role">HOMAND Copilot</div><div class="report" id="chatStream"></div><div class="muted small" id="chatWorking">Thinking...</div></div>`);
   box.scrollTop = box.scrollHeight;
-  setChatStatus("Waiting for the AI engine (local Ollama first, then free cloud providers)...");
+  setChatStatus("Waiting for the AI engine (OpenCode Big Pickle first, then local Ollama / free cloud)...");
   let gotFinal = false;
   try {
     const body = { message: text };
@@ -2097,15 +2097,15 @@ async function sendChat(message, toolContext) {
         const pending = $("#chatPending");
         if (pending) {
           pending.classList.remove("pending");
-          const who = ev.provider ? ` · ${esc(ev.provider)}${ev.model ? " (" + esc(ev.model) + ")" : ""}` : "";
+          const who = ev.provider ? ` · ${esc(aiProviderLabel(ev.provider, ev.model))}` : "";
           pending.innerHTML = `<div class="chat-role">HOMAND Copilot${who}</div>
             <div class="report">${mdToHtml(ev.reply || "")}</div>${chatActionButtons(ev.actions || [])}`;
         }
         box.scrollTop = box.scrollHeight;
         if (ev.ai_available) {
-          setChatStatus(ev.provider ? `Answered by ${ev.provider}${ev.model ? " · " + ev.model : ""}` : "", "var(--green)");
+          setChatStatus(ev.provider ? `Answered by ${aiProviderLabel(ev.provider, ev.model)}` : "", "var(--green)");
         } else {
-          setChatStatus(ev.error ? "AI unavailable: " + ev.error : "AI unavailable - configure local Ollama or a free API key in Settings.", "var(--yellow)");
+          setChatStatus(ev.error ? "AI unavailable: " + ev.error : "AI unavailable - install or update OpenCode (Big Pickle), or configure another provider in Settings.", "var(--yellow)");
         }
         if (ev.provider) refreshAiStatus();
       }
@@ -2427,9 +2427,21 @@ async function analyzeCurrentRun() {
 }
 
 /* ---------------- settings ---------------- */
+function aiProviderLabel(provider, model) {
+  if (!provider) return "";
+  if (provider === "opencode") {
+    const m = model || "opencode/big-pickle";
+    return /big[-_ ]?(pickle|packle)/i.test(m) ? "Big Pickle (OpenCode)" : `${m} (OpenCode)`;
+  }
+  if (provider === "ollama") return `Ollama (${model || "local"})`;
+  return `${provider}${model ? " (" + model + ")" : ""}`;
+}
+
 async function loadSettings() {
   const s = await api("/api/settings");
-  $("#setProvider").value = s.ai_provider || "auto";
+  $("#setProvider").value = s.ai_provider || "opencode";
+  if ($("#setOpencodeModel")) $("#setOpencodeModel").value = s.opencode_model || "opencode/big-pickle";
+  if ($("#setOpencodePath")) $("#setOpencodePath").value = s.opencode_path || "";
   $("#setGemini").value = s.gemini_api_key || "";
   $("#setModel").value = s.gemini_model || "";
   $("#setGroq").value = s.groq_api_key || "";
@@ -2454,12 +2466,15 @@ async function loadSettings() {
   } catch (e) {}
   refreshAiStatus();
   refreshLocalAiStatus();
+  refreshOpencodeStatus();
 }
 
 async function saveSettings() {
   try {
     const body = {
       ai_provider: $("#setProvider").value,
+      opencode_model: ($("#setOpencodeModel") ? $("#setOpencodeModel").value.trim() : "") || "opencode/big-pickle",
+      opencode_path: $("#setOpencodePath") ? $("#setOpencodePath").value.trim() : "",
       gemini_api_key: $("#setGemini").value.trim(),
       gemini_model: $("#setModel").value.trim(),
       groq_api_key: $("#setGroq").value.trim(),
@@ -2482,31 +2497,82 @@ async function saveSettings() {
       $("#setStatus").textContent = "Settings saved. AI API reports: " + r.ai_error;
       $("#setStatus").style.color = "var(--red)";
     } else {
-      $("#setStatus").textContent = r.model_available ? "Settings saved. AI engine is ONLINE." : "Settings saved. AI unavailable - check your API key.";
+      $("#setStatus").textContent = r.model_available ? "Settings saved. AI engine is ONLINE. Press Test AI connection to check a real answer." : "Settings saved. AI unavailable - check OpenCode or your API key.";
       $("#setStatus").style.color = r.model_available ? "var(--green)" : "var(--yellow)";
     }
+    const ts = $("#testAiStatus");
+    if (ts) ts.textContent = "";
     refreshAiStatus();
     refreshLocalAiStatus();
+    refreshOpencodeStatus(true);
   } catch (e) { $("#setStatus").textContent = "Error: " + e.message; }
 }
 
 async function refreshAiStatus() {
   const el = $("#aiStatus");
+  if (!el) return;
   try {
     const s = await api("/api/settings");
     const used = s.ai_used;
+    const ocReady = !!(s.opencode && s.opencode.found);
     if (s.ai_error) {
-      el.innerHTML = `<span class="dot red"></span>AI: error (quota / down)`;
+      el.innerHTML = `<span class="dot red"></span>AI: error (check Settings)`;
       el.title = s.ai_error;
     } else if (used && used.provider) {
-      el.innerHTML = `<span class="dot green"></span>AI: ${used.provider} (${used.model})`;
+      el.innerHTML = `<span class="dot green"></span>AI: ${esc(aiProviderLabel(used.provider, used.model))}`;
       el.title = "Last successful AI call used this provider";
-    } else if ((s.local_ai && s.local_ai.up) || s.gemini_api_key || s.groq_api_key || s.openrouter_api_key || s.deepseek_api_key) {
-      el.innerHTML = `<span class="dot yellow"></span>AI: configured, not used yet`;
+    } else if (ocReady || (s.local_ai && s.local_ai.up) || s.gemini_api_key || s.groq_api_key || s.openrouter_api_key || s.deepseek_api_key) {
+      el.innerHTML = `<span class="dot yellow"></span>AI: ready, not used yet`;
+      el.title = ocReady ? "OpenCode found. Press Test AI connection in Settings to check a real answer." : "";
     } else {
-      el.innerHTML = `<span class="dot gray"></span>AI offline (no local AI / key)`;
+      el.innerHTML = `<span class="dot gray"></span>AI offline (no OpenCode, local AI or key)`;
     }
   } catch (e) { el.innerHTML = `<span class="dot gray"></span>AI offline`; }
+}
+
+async function refreshOpencodeStatus(refresh) {
+  const el = $("#opencodeStatus");
+  if (!el) return;
+  try {
+    const s = await api("/api/settings" + (refresh ? "?refresh=1" : ""));
+    const oc = s.opencode || {};
+    const model = oc.model || s.opencode_model || "opencode/big-pickle";
+    if (oc.found) {
+      const ver = oc.version ? ` version ${esc(oc.version)}` : "";
+      const old = oc.major && oc.major < 2
+        ? ` <b style="color:var(--yellow)">This is OpenCode 1; the free Big Pickle model needs OpenCode 2. In a terminal run <code>opencode upgrade --major</code>.</b>`
+        : "";
+      const err = oc.error ? ` <span style="color:var(--red)">(${esc(oc.error)})</span>` : "";
+      el.innerHTML = `<span class="dot green" style="display:inline-block;margin-right:6px"></span>OpenCode found${ver}: <code>${esc(oc.path)}</code> · model <code>${esc(model)}</code>${old}${err}`;
+    } else {
+      el.innerHTML = `<span class="dot red" style="display:inline-block;margin-right:6px"></span>OpenCode was not found on this PC. Install OpenCode 2 from <code>opencode.ai</code>, or paste the full path to <code>opencode.exe</code> / <code>opencode.cmd</code> above. HOMAND will use the next provider until then.`;
+    }
+  } catch (e) { el.textContent = ""; }
+}
+
+async function testAiConnection() {
+  const btn = $("#testAiBtn");
+  const st = $("#testAiStatus");
+  if (!st) return;
+  if (btn) btn.disabled = true;
+  st.style.color = "";
+  st.textContent = "Testing the AI engine with a real request... this can take up to a minute.";
+  try {
+    const r = await api("/api/ai/test", { method: "POST", body: {} });
+    if (r.ok) {
+      st.style.color = "var(--green)";
+      st.innerHTML = `Working: ${esc(aiProviderLabel(r.provider, r.model))} answered "${esc(r.reply || "OK")}".`;
+    } else {
+      st.style.color = "var(--red)";
+      st.textContent = "Failed: " + (r.error || "no answer");
+    }
+  } catch (e) {
+    st.style.color = "var(--red)";
+    st.textContent = "Failed: " + e.message;
+  } finally {
+    if (btn) btn.disabled = false;
+    refreshAiStatus();
+  }
 }
 
 async function refreshLocalAiStatus() {
@@ -2549,6 +2615,8 @@ function wireEvents() {
   const _tx = $("#toolClose");
   if (_tx) _tx.addEventListener("click", closeRunWindow);
   $("#setSave").addEventListener("click", saveSettings);
+  const testAiBtn = $("#testAiBtn");
+  if (testAiBtn) testAiBtn.addEventListener("click", testAiConnection);
   const chatSendBtn = $("#chatSend");
   if (chatSendBtn) chatSendBtn.addEventListener("click", () => {
     const input = $("#chatInput");

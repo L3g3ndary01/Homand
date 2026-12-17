@@ -15,7 +15,9 @@ for _d in (DATA_DIR, EVIDENCE_DIR, REPORT_DIR, WORDLIST_DIR, UPLOAD_DIR, BUILTIN
     _d.mkdir(parents=True, exist_ok=True)
 
 DEFAULTS = {
-    "ai_provider": "auto",
+    "ai_provider": "opencode",
+    "opencode_model": "opencode/big-pickle",
+    "opencode_path": "",
     "gemini_api_key": "",
     "gemini_model": "gemini-2.5-flash",
     "groq_api_key": "",
@@ -39,17 +41,23 @@ DEFAULTS = {
 
 
 def load_config() -> dict:
-    cfg = {}
+    raw = {}
     if CONFIG_FILE.exists():
         try:
-            cfg = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            raw = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
         except Exception:
-            cfg = {}
-    return {**DEFAULTS, **cfg}
+            raw = {}
+    cfg = {**DEFAULTS, **raw}
+    # Older installs had no OpenCode provider. Move them to OpenCode Big Pickle
+    # on first load after this update (the user can still pick another provider).
+    if raw and "ai_default_rev" not in raw:
+        cfg["ai_provider"] = "opencode"
+    return cfg
 
 
 def save_config(cfg: dict) -> dict:
     merged = {**DEFAULTS, **cfg}
+    merged["ai_default_rev"] = 2
     CONFIG_FILE.write_text(json.dumps(merged, indent=2), encoding="utf-8")
     return merged
 

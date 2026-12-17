@@ -26,9 +26,12 @@ from .tools import installer
 from .ai import build_engine
 from .ai import last_error as ai_last_error
 from .ai import last_used as ai_last_used
+from .ai import normalize_opencode_model
+from .ai import opencode_info
 from .ai import probe_local as ai_probe_local
 
-AI_SETTING_KEYS = ("ai_provider", "gemini_api_key", "gemini_model",
+AI_SETTING_KEYS = ("ai_provider", "opencode_model", "opencode_path",
+                   "gemini_api_key", "gemini_model",
                    "groq_api_key", "groq_model", "openrouter_api_key",
                    "openrouter_model", "deepseek_api_key", "deepseek_model",
                    "ollama_base_url", "ollama_model", "ollama_api_key",
@@ -145,8 +148,13 @@ async def lifespan(app: FastAPI):
 
     def _probe_ai():
         try:
-            engine = build_engine(config.get())
+            c = config.get()
+            engine = build_engine(c)
             if not engine.available:
+                return
+            pref = str(c.get("ai_provider") or "auto").lower()
+            if pref in ("auto", "opencode") and opencode_info(c.get("opencode_path", "")).get("found"):
+                # OpenCode runs locally: do not spend a free Big Pickle request on startup.
                 return
             if not (engine.api_key or engine.groq_key or engine.openrouter_key or engine.deepseek_key):
                 if not ai_probe_local(engine.ollama_base, engine.ollama_key).get("up"):
@@ -221,14 +229,41 @@ def post_consent(body: dict):
 
 
 @app.get("/api/settings")
-def get_settings():
+def get_settings(refresh: bool = False):
     c = config.get()
     out = {k: c[k] for k in (*AI_SETTING_KEYS, "http_timeout", "max_threads")}
     out["ai_error"] = ai_last_error()
     out["ai_used"] = ai_last_used()
     out["pc_control_enabled"] = bool(c.get("pc_control_enabled", True))
     out["local_ai"] = ai_probe_local(c.get("ollama_base_url"), c.get("ollama_api_key", ""))
+    oc = opencode_info(c.get("opencode_path", ""), refresh=refresh)
+    out["opencode"] = {
+        "found": bool(oc.get("found")),
+        "path": oc.get("path", ""),
+        "version": oc.get("version", ""),
+        "major": int(oc.get("major") or 0),
+        "error": oc.get("error", ""),
+        "model": normalize_opencode_model(c.get("opencode_model")),
+    }
     return out
+
+
+@app.post("/api/ai/test")
+def ai_test():
+    """Make one real AI call so the user can check the engine from Settings."""
+    engine = _get_engine()
+    if not engine.available:
+        raise HTTPException(502, "No AI provider is ready. Install OpenCode or set a provider in Settings.")
+    text = engine.generate(
+        "You are a connection test. Reply with exactly one word: OK",
+        "Reply with exactly: OK",
+        timeout=60,
+    )
+    if not text:
+        return {"ok": False, "provider": "", "model": "", "reply": "",
+                "error": (engine.error or "AI provider did not answer")[:300]}
+    return {"ok": True, "provider": engine.last_provider, "model": engine.last_model,
+            "reply": str(text).strip()[:200], "error": ""}
 
 
 @app.post("/api/settings")
@@ -828,7 +863,7 @@ def api_explain_finding(fid: int):
         raise HTTPException(404, "Finding not found")
     engine = build_engine(config.get())
     if not engine.available:
-        raise HTTPException(503, "No AI provider configured. Add local Ollama or a free API key in Settings.")
+        raise HTTPException(503, "No AI provider configured. Install OpenCode (Big Pickle) or add a local/cloud AI provider in Settings.")
     system = (
         "You are HOMAND Copilot, a senior penetration tester and mentor. Explain ONE confirmed security finding "
         "to the owner of the tested asset in clear, professional English. Use markdown with these sections: "

@@ -21,10 +21,16 @@ with the full HOMAND interface. It does **not** open a console window and does
    - Close the window to exit HOMAND. The app stops completely when the window
      closes. You can open more than one HOMAND window.
 3. On first launch, read and accept the **Authorized-Use Consent** gate.
-4. Open **Settings** and pick the AI:
-   - **Local AI (Ollama):** install Ollama for Windows from ollama.com, run
-     `ollama pull qwen2.5:7b`, keep Ollama running. HOMAND uses it first in Auto mode.
-   - **Or a free cloud key:** Gemini, Groq, OpenRouter or DeepSeek (paste the key in Settings).
+4. Open **Settings** and check the AI. HOMAND uses **OpenCode Big Pickle** by default,
+   through the `opencode` program already installed on your PC (free, no API key):
+   - Run `opencode --version` in a terminal. For Big Pickle it must be **OpenCode 2** or
+     newer; if it shows version 1, run `opencode upgrade --major` once.
+   - Keep **AI Provider = OpenCode - Big Pickle** and press **Test AI connection**.
+     A green `Working: Big Pickle (OpenCode) answered "OK"` means the AI is ready.
+   - OpenCode runs in a locked-down text-only mode (no shell, no file edits, no web tools).
+   - If OpenCode is missing, HOMAND falls back to **Local AI (Ollama)** (install from
+     ollama.com, run `ollama pull qwen2.5:7b`) or a free cloud key (Gemini, Groq,
+     OpenRouter, DeepSeek).
 5. **Allow PC control** (Settings) lets the Autopilot open apps, files, folders and
    links on this PC and run guarded local commands. Keep it on for your own desktop,
    and turn it off if other people can reach this HOMAND instance.

@@ -116,7 +116,7 @@ Every scan is saved with its photos and artifacts and can be reopened in one cli
 |------------|------|
 | Frontend   | HTML5, CSS3, JavaScript (dark SPA), SVG |
 | Backend    | Python, FastAPI (REST + WebSockets) |
-| AI         | Local AI via Ollama (OpenAI-compatible) first, then Gemini / Groq / OpenRouter / DeepSeek fallback |
+| AI         | OpenCode Big Pickle first (uses the installed `opencode` program, locked to text-only), then local Ollama, then Gemini / Groq / OpenRouter / DeepSeek fallback |
 | Database   | SQLite |
 | Libraries  | httpx, beautifulsoup4, phonenumbers, python-whois, dnspython |
 
@@ -159,7 +159,24 @@ sudo dnf install -y nmap sqlmap ffuf hydra nikto masscan crunch whois
 
 ## Configuration
 
-### Option A — Local AI (free, private, strongest recommendation)
+### Option A — OpenCode Big Pickle (default, free, strongest recommendation)
+
+HOMAND uses the **Big Pickle** model (`opencode/big-pickle`) through the `opencode`
+program already installed on your PC. No API key is needed. Big Pickle is free on
+OpenCode for a limited time and needs **OpenCode 2 or newer**.
+
+1. In a terminal run `opencode --version`. If it starts with `1`, run
+   `opencode upgrade --major` to get OpenCode 2.
+2. Open **Settings → AI Provider** and keep **OpenCode - Big Pickle** (this is the default).
+3. Press **Test AI connection**. A working engine replies with a green `Working: Big Pickle (OpenCode) answered "OK"`.
+
+HOMAND starts `opencode run` in an empty work folder with a locked-down, text-only agent:
+the model has no shell, no file edits, no web tools and no sub-agent access. If OpenCode is
+not found or offline, HOMAND falls back to the next provider. You can also set an explicit
+`opencode.exe` / `opencode.cmd` path or another model ID (run `opencode models` to list them)
+in Settings.
+
+### Option B — Local AI (free, private, works offline)
 
 1. Install [Ollama](https://ollama.com) and start it (it usually runs automatically).
 2. Pull a capable model:
@@ -169,14 +186,13 @@ ollama pull qwen2.5:7b      # strong general model, good on 8 GB RAM
 # or: ollama pull llama3.1:8b
 ```
 
-3. Open **Settings → AI Provider**, choose **Local / Ollama** (or keep **Auto**), confirm
+3. Open **Settings → AI Provider**, choose **Local / Ollama**, confirm
 the URL `http://127.0.0.1:11434` and the model name, then save.
 
-In **Auto** mode HOMAND tries the local Ollama server first. If it is offline, it falls
-back to the free cloud providers below. LM Studio and llama.cpp work too — enter their
-OpenAI-compatible base URL and model name.
+HOMAND tries local Ollama after OpenCode Big Pickle. LM Studio and llama.cpp work too —
+enter their OpenAI-compatible base URL and model name.
 
-### Option B — Free cloud API keys
+### Option C — Free cloud API keys
 
 Create a **free Gemini API key** at <https://aistudio.google.com/apikey>; it powers the
 assistant, Autopilot agent (plans, runs tools, reads output and repeats), AI grouping and report writer. You can also add keys for **Groq**,
@@ -270,7 +286,7 @@ homand/
 │   ├── agent.py           # Autopilot loop (plan -> run tool -> read output -> repeat)
 │   ├── findings.py        # finding store + live finding events (tool job + parents)
 │   ├── catalog.py         # professional methodology + tool catalog (phase / risk)
-│   ├── ai.py              # local Ollama + free cloud AI engine with fallback
+│   ├── ai.py              # OpenCode Big Pickle + local Ollama + free cloud AI engine with fallback
 │   ├── db.py              # SQLite store (scans, wordlists, stats)
 │   ├── config.py          # config.json loader
 │   ├── modules/           # OSINT engines

@@ -1,7 +1,7 @@
 """HOMAND Copilot: professional security assistant with tool recommendations.
 
-The assistant uses the same AI engine as the rest of HOMAND (local Ollama first,
-then free cloud providers). It keeps short conversation memory, injects the
+The assistant uses the same AI engine as the rest of HOMAND (OpenCode Big Pickle
+first, then local Ollama and free cloud providers). It keeps short conversation memory, injects the
 professional methodology + HOMAND tool catalog, and can propose tool actions
 that appear as buttons in the UI (the user reviews and runs them).
 
@@ -31,17 +31,22 @@ def _offline_reply(error=""):
     lines = [
         "I could not reach an AI provider right now, so I cannot think through your question yet.",
         "",
-        "Make me work in one of these two ways:",
+        "Make me work in one of these ways:",
         "",
-        "**1. Local AI - free, private, runs on your computer (recommended)**",
+        "**1. OpenCode Big Pickle - free, uses the opencode program on your PC (recommended)**",
+        "1. Open a terminal and run `opencode --version`. It must be OpenCode 2 or newer for Big Pickle.",
+        "2. If it is version 1, run `opencode upgrade --major` and try again.",
+        "3. In **Settings -> AI Provider** choose **OpenCode - Big Pickle** (model `opencode/big-pickle`), then press **Test AI connection**.",
+        "",
+        "**2. Local AI - free, private, runs on your computer**",
         "1. Install Ollama from https://ollama.com",
         "2. Pull a good model: `ollama pull qwen2.5:7b` (or `llama3.1:8b`)",
         "3. Keep Ollama running, then open **Settings -> AI Provider** and choose **Local / Ollama** (URL `http://127.0.0.1:11434`).",
         "",
-        "**2. Free cloud API key**",
+        "**3. Free cloud API key**",
         "Get a free Gemini key at https://aistudio.google.com/apikey (or Groq / OpenRouter) and save it in **Settings**.",
         "",
-        "In **Auto** mode I try local Ollama first, then the free cloud providers in order.",
+        "In **Auto** mode I try OpenCode Big Pickle first, then local Ollama, then the free cloud providers.",
     ]
     if error:
         lines += ["", f"_Last error: {error[:300]}_"]

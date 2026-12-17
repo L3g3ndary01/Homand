@@ -188,7 +188,7 @@
         <div class="row-between">
           <div>
             <h3>AI Assistant</h3>
-            <p class="muted small">Ask anything about hacking, security testing, methodology or HOMAND tools. The assistant uses local AI (Ollama) first, then free cloud providers. <b>Autopilot mode:</b> it plans, runs the HOMAND tools itself, reads the real output and keeps going until your goal is done. Give it a website: it hunts the site for vulnerabilities, downloads the .apk/.exe apps it finds, analyzes them too, digs deeper into every finding, and lists each vulnerability in the <b>Findings</b> panel below (click one to see what it is, how to use it and what an attacker can do with it). You can press Stop at any time.</p>
+            <p class="muted small">Ask anything about hacking, security testing, methodology or HOMAND tools. The assistant uses <b>OpenCode Big Pickle</b> first (through the opencode program on your PC), then local Ollama and free cloud providers. <b>Autopilot mode:</b> it plans, runs the HOMAND tools itself, reads the real output and keeps going until your goal is done. Give it a website: it hunts the site for vulnerabilities, downloads the .apk/.exe apps it finds, analyzes them too, digs deeper into every finding, and lists each vulnerability in the <b>Findings</b> panel below (click one to see what it is, how to use it and what an attacker can do with it). You can press Stop at any time.</p>
           </div>
           <div class="chat-tools">
             <select id="chatSessions" class="input select" title="Saved conversations"><option value="">New chat</option></select>
@@ -238,7 +238,8 @@
         <h3>Settings</h3>
         <label class="field">AI Provider
           <select id="setProvider" class="input">
-            <option value="auto">Auto (local Ollama first, then free cloud fallback)</option>
+            <option value="opencode">OpenCode - Big Pickle (recommended, uses your installed opencode)</option>
+            <option value="auto">Auto (OpenCode Big Pickle first, then local Ollama, then free cloud)</option>
             <option value="ollama">Local / Ollama (free, private, on your machine)</option>
             <option value="gemini">Gemini (free tier)</option>
             <option value="groq">Groq (free tier)</option>
@@ -246,10 +247,25 @@
             <option value="deepseek">DeepSeek</option>
           </select>
         </label>
-        <p class="muted small">All providers are free. "Auto" tries your local Ollama server first, then the cloud providers in order, so an offline or quota-exhausted provider never breaks a scan or chat. You need either a local model or one API key; without them the AI engine falls back to a built-in summary.</p>
+        <p class="muted small"><b>OpenCode Big Pickle</b> is the default: it uses the <code>opencode</code> program already installed on your PC (free, no API key) and is the strongest model here. If OpenCode or any chosen provider is offline, HOMAND tries the next provider in order, so a quota limit or outage never stops a scan or chat. Without any AI provider, HOMAND falls back to built-in summaries.</p>
+        <div class="panel inner">
+          <h4>OpenCode - Big Pickle (recommended, free)</h4>
+          <p class="muted small">HOMAND runs your installed <code>opencode</code> with the free <b>Big Pickle</b> reasoning model. It needs OpenCode 2 or newer. HOMAND starts it in a locked-down text-only mode in an empty work folder: the model cannot run commands, read files or change anything on your PC. If OpenCode is not found, HOMAND falls back to the next provider.</p>
+          <label class="field">OpenCode model
+            <input id="setOpencodeModel" class="input" value="opencode/big-pickle" placeholder="opencode/big-pickle" autocomplete="off">
+          </label>
+          <label class="field">OpenCode program path (optional - leave empty to find it automatically)
+            <input id="setOpencodePath" class="input" value="" placeholder="C:\Users\you\AppData\Roaming\npm\opencode.cmd" autocomplete="off">
+          </label>
+          <div id="opencodeStatus" class="muted small"></div>
+          <div class="row" style="margin-top:10px;gap:10px;align-items:center">
+            <button id="testAiBtn" class="btn" type="button">Test AI connection</button>
+            <span id="testAiStatus" class="muted small"></span>
+          </div>
+        </div>
         <div class="panel inner">
           <h4>Local AI (Ollama / LM Studio / llama.cpp) - free and private</h4>
-          <p class="muted small">Recommended. Install Ollama from ollama.com, then run <code>ollama pull qwen2.5:7b</code> (or <code>llama3.1:8b</code>). Keep Ollama running. In Auto mode HOMAND tries this local server first.</p>
+          <p class="muted small">Optional backup. Install Ollama from ollama.com, then run <code>ollama pull qwen2.5:7b</code> (or <code>llama3.1:8b</code>). Keep Ollama running. HOMAND tries this local server after OpenCode Big Pickle.</p>
           <label class="field">Local server base URL
             <input id="setOllamaUrl" class="input" value="http://127.0.0.1:11434" autocomplete="off">
           </label>
