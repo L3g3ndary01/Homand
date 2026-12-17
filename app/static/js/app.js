@@ -1963,6 +1963,61 @@ function openChatAction(idx) {
   openTool(a.tool, a.params || {});
 }
 
+function jsonStringField(text, key) {
+  const m = new RegExp('"' + key + '"\\s*:\\s*"').exec(text);
+  if (!m) return "";
+  let i = m.index + m[0].length, out = "";
+  const map = { n: "\n", t: "\t", r: "\r", b: "\b", f: "\f", '"': '"', "\\": "\\", "/": "/" };
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "\\") {
+      const nxt = text[i + 1];
+      if (nxt === "u" && /^[0-9a-fA-F]{4}$/.test(text.slice(i + 2, i + 6))) {
+        out += String.fromCharCode(parseInt(text.slice(i + 2, i + 6), 16));
+        i += 6;
+        continue;
+      }
+      if (nxt in map) { out += map[nxt]; i += 2; continue; }
+      out += "\\" + (nxt || "");
+      i += 2;
+      continue;
+    }
+    if (ch === '"') break;
+    out += ch;
+    i += 1;
+  }
+  return out.trim();
+}
+
+function cleanAssistantText(text) {
+  const s = String(text == null ? "" : text).trim();
+  if (!s) return "";
+  const inner = s.replace(/^```[^\n]*\n?/, "").replace(/```\s*$/, "").trim();
+  const planShaped = /^\{/.test(inner) && /"(thought|final|actions|actions_list|done)"\s*:/.test(inner.slice(0, 600));
+  const planFence = /^```\s*homand/i.test(s);
+  if (planShaped || planFence) {
+    return jsonStringField(inner, "final") || jsonStringField(inner, "message") || "";
+  }
+  return s.replace(/\n?```\s*homand[-_]?actions[\s\S]*$/i, "").trim();
+}
+
+function visibleStreamText(text) {
+  const s = String(text || "");
+  const t = s.replace(/^\s+/, "");
+  if (!t) return "";
+  if (t[0] === "{" || t[0] === "[") return "";
+  if (/^```/.test(t)) {
+    const nl = t.indexOf("\n");
+    const head = (nl >= 0 ? t.slice(0, nl) : t).toLowerCase();
+    if (/```\s*(homand|json)/.test(head)) {
+      const body = nl >= 0 ? t.slice(nl + 1).replace(/^\s+/, "") : "";
+      if (!body || body[0] === "{" || body[0] === "[") return "";
+    }
+  }
+  const m = s.search(/```\s*homand[-_]?(?:actions|agent|plan)/i);
+  return (m >= 0 ? s.slice(0, m) : s).trim();
+}
+
 function renderChatMessages(messages, pendingText) {
   const box = $("#chatMessages");
   if (!box) return;
@@ -1975,7 +2030,7 @@ function renderChatMessages(messages, pendingText) {
         return `<div class="chat-msg user"><div class="chat-role">You</div>${esc(m.content)}</div>`;
       }
       return `<div class="chat-msg assistant"><div class="chat-role">HOMAND Copilot</div>
-        <div class="report">${mdToHtml(m.content || "")}</div>${chatActionButtons(m.actions || [])}</div>`;
+        <div class="report">${mdToHtml(cleanAssistantText(m.content || ""))}</div>${chatActionButtons(m.actions || [])}</div>`;
     }).join("");
   }
   if (pendingText) {
@@ -2085,12 +2140,10 @@ async function sendChat(message, toolContext) {
       if (ev.type === "chat_delta") {
         streamed += ev.text || "";
         const streamEl = $("#chatStream");
-        if (streamEl) {
-          const visible = streamed.replace(/```\s*homand[-_]?actions[\s\S]*$/i, "");
-          streamEl.innerHTML = mdToHtml(visible);
-        }
+        const visible = visibleStreamText(streamed);
+        if (streamEl) streamEl.innerHTML = visible ? mdToHtml(visible) : "";
         const work = $("#chatWorking");
-        if (work) work.textContent = "Writing...";
+        if (work) work.textContent = visible ? "Writing..." : "Thinking...";
         box.scrollTop = box.scrollHeight;
       } else if (ev.type === "chat_final") {
         gotFinal = true;
@@ -2099,7 +2152,7 @@ async function sendChat(message, toolContext) {
           pending.classList.remove("pending");
           const who = ev.provider ? ` · ${esc(aiProviderLabel(ev.provider, ev.model))}` : "";
           pending.innerHTML = `<div class="chat-role">HOMAND Copilot${who}</div>
-            <div class="report">${mdToHtml(ev.reply || "")}</div>${chatActionButtons(ev.actions || [])}`;
+            <div class="report">${mdToHtml(cleanAssistantText(ev.reply || ""))}</div>${chatActionButtons(ev.actions || [])}`;
         }
         box.scrollTop = box.scrollHeight;
         if (ev.ai_available) {
@@ -2197,7 +2250,8 @@ async function sendAgent(goal) {
       if (ev.reset) liveFinal = "";
       liveFinal += ev.text || "";
       const fin = $("#agentFinal");
-      if (fin) fin.innerHTML = mdToHtml(liveFinal.replace(/```\s*homand[-_]?actions[\s\S]*$/i, ""));
+      const shown = visibleStreamText(liveFinal);
+      if (fin) fin.innerHTML = shown ? mdToHtml(shown) : "";
       scrollBox();
     } else if (ev.type === "agent_step") {
       dropThinking(ev.step);
@@ -2260,7 +2314,7 @@ async function sendAgent(goal) {
     } else if (ev.type === "agent_final") {
       liveFinal = "";
       const fin = $("#agentFinal");
-      if (fin) fin.innerHTML = mdToHtml(ev.reply || "");
+      if (fin) fin.innerHTML = mdToHtml(cleanAssistantText(ev.reply || ""));
       const run = $("#agentRun");
       if (run) run.classList.remove("pending");
       setChatStatus(ev.status === "cancelled" ? "Autopilot stopped." : "Autopilot finished.", ev.status === "cancelled" ? "var(--yellow)" : "var(--green)");

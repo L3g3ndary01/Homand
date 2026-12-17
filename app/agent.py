@@ -19,7 +19,8 @@ from datetime import datetime
 
 from . import db
 from .ai import build_engine
-from .assistant import _extract_actions, _offline_reply
+from .assistant import (_extract_actions, _offline_reply, _find_plan, _looks_like_plan_text,
+                         _strip_plan_residue, _DeltaFilter, runtime_note, visible_reply)
 from .catalog import build_agent_prompt, build_system_prompt, validate_actions
 from .tasks import tasks as tm
 
@@ -37,7 +38,11 @@ _ADVISORY_RE = re.compile(
     r"\b(step[- ]by[- ]step|testing plan|test plan|methodology|decision guide|"
     r"rules of engagement|harden(?:ing)?|best practices?|how (?:do|can|should|to)|"
     r"what is|what are|why\b|explain|which homand tool|guide|checklist|"
-    r"compare|difference between)\b", re.I)
+    r"compare|difference between|which (?:ai |llm )?model|what (?:ai |llm )?model|"
+    r"which (?:ai|llm|provider)|what (?:ai|llm|provider)|who are you|what are you|"
+    r"your name|what can you do|what do you do|your capabilities|"
+    r"are you (?:an? )?(?:ai|bot|human|real|chatgpt|claude|gpt)|"
+    r"introduce yourself|tell me about yourself|how do you work)\b", re.I)
 
 DEFAULT_STEPS = 0          # 0 = no step limit: run until the AI marks the goal done
 MAX_STEPS = 500            # safety ceiling used only when steps run away
@@ -51,7 +56,8 @@ _FINDINGS_IN_PROMPT = 100
 _NO_BLOCK_NOTE = (
     "Your previous reply had no valid JSON plan. You MUST reply with exactly one "
     "```homand-agent``` JSON block using the keys thought, message, actions, done, "
-    "final (each action: tool, label, params) and nothing after it."
+    "final (each action: tool, label, params) and nothing after it. The block must be "
+    "valid JSON: write line breaks inside strings as \\n, never as raw line breaks."
 )
 _EMPTY_PLAN_NOTE = (
     "Your previous plan had no valid HOMAND tool action and done=false. Add at least "
@@ -70,7 +76,28 @@ def _clip(text, limit):
 
 def _looks_like_json(text):
     s = str(text or "").strip()
-    return bool(s) and s[0] in "{[" and s[-1] in "}]"
+    if not s:
+        return False
+    if _looks_like_plan_text(s):
+        return True
+    inner = s
+    if inner.startswith("```"):
+        inner = re.sub(r"^```[^\n]*\n?", "", inner)
+        if inner.rstrip().endswith("```"):
+            inner = inner.rstrip()[:-3]
+        inner = inner.strip()
+    return bool(inner) and inner[0] in "{[" and inner[-1] in "}]"
+
+
+def _loads_plan_array(text):
+    t = (text or "").strip()
+    if not t.startswith("["):
+        return None
+    from .assistant import _loads_lenient
+    arr = _loads_lenient(t)
+    if isinstance(arr, list) and arr and all(isinstance(x, dict) and ("tool" in x or "name" in x) for x in arr):
+        return arr
+    return None
 
 
 def _find_plan_json(text):
@@ -95,36 +122,21 @@ def _find_plan_json(text):
 def extract_plan(text):
     """Return (plan_dict_or_None, clean_text) from one AI reply.
 
-    Accepts fenced blocks (homand-agent / homand-plan / json) and bare JSON.
+    Accepts fenced blocks (homand-agent / homand-plan / json), bare JSON and
+    slightly broken JSON (raw line breaks, trailing commas, cut-off text).
     """
     text = text or ""
-    # 1. Fenced blocks.
-    for m in re.finditer(r"```[^\n]*\n?([\s\S]*?)```", text):
-        body = m.group(1).strip()
-        if not body or body[0] not in "{[":
-            continue
-        try:
-            data = json.loads(body)
-        except Exception:  # noqa
-            data = None
-        if not isinstance(data, dict):
-            data, _s, _e = _find_plan_json(body)
-        if isinstance(data, dict) and (set(data) & _PLAN_KEYS or "actions" in data):
-            clean = (text[:m.start()] + text[m.end():]).strip()
-            return data, clean
-    # 2. Bare JSON object anywhere in the reply.
-    data, start, end = _find_plan_json(text)
+    data, start, end = _find_plan(text)
     if isinstance(data, dict):
         clean = (text[:start] + text[end:]).strip()
+        clean = _strip_plan_residue(clean)
+        if _looks_like_plan_text(clean):
+            clean = ""
         return data, clean
-    # 3. Whole reply is a JSON array of actions.
-    try:
-        arr = json.loads(text.strip())
-        if isinstance(arr, list):
-            return {"actions": arr}, ""
-    except Exception:  # noqa
-        pass
-    return None, text.strip()
+    arr = _loads_plan_array(text)
+    if arr is not None:
+        return {"actions": arr}, ""
+    return None, visible_reply(text)
 
 
 def _stringify_final(val, depth=0):
@@ -181,7 +193,9 @@ def normalize_plan(plan, known_tools, clean=""):
             final = _stringify_final(plan.get(key))
             if final:
                 break
-    final = final[:60000]
+    if final and _looks_like_plan_text(final):
+        final = visible_reply(final)
+    final = visible_reply(final)[:60000] if final else ""
     if "done" in plan:
         done = bool(plan.get("done"))
     else:
@@ -199,7 +213,10 @@ def _history_block(history):
     lines = ["Earlier conversation (oldest first):"]
     for m in history[-_HISTORY_MESSAGES:]:
         role = "User" if (m.get("role") == "user") else "Assistant"
-        content = str(m.get("content") or "").strip()[:_HISTORY_CHARS]
+        content = str(m.get("content") or "").strip()
+        if role != "User":
+            content = visible_reply(content) or content
+        content = content[:_HISTORY_CHARS]
         if content:
             lines.append(f"{role}: {content}")
     return "\n".join(lines)
@@ -279,7 +296,8 @@ def _step_prompt(goal, history_block, runs, findings, step, max_steps, last_note
              else f"You are on step {step}. There is no step limit - keep going until the goal is complete.")
     parts.append(
         f"{where} Decide the next action and reply with "
-        "exactly one ```homand-agent``` JSON block. If the goal is complete, set done=true "
+        "exactly one valid ```homand-agent``` JSON block (write line breaks inside strings as \\n, "
+        "never as raw line breaks). If the goal is complete, set done=true "
         "with the full report in final and an empty actions list."
     )
     return "\n".join(parts)
@@ -351,13 +369,15 @@ def _synthesize_report(engine, goal, runs, findings, emit):
     )
     if emit:
         emit({"type": "agent_delta", "text": "", "slot": "report", "reset": True})
-    text = engine.stream(system, prompt, (lambda piece: emit({"type": "agent_delta", "text": piece, "slot": "report"}) if emit else None), timeout=300)
+    flt = _DeltaFilter((lambda piece: emit({"type": "agent_delta", "text": piece, "slot": "report"})) if emit else None)
+    text = engine.stream(system, prompt, flt.feed, timeout=300)
+    flt.finish()
     text = (text or "").strip()
     if not text:
         text = engine.generate(system, prompt, timeout=300)
     if text:
-        text = str(text).strip()
-        if _looks_like_json(text):
+        text = visible_reply(str(text))
+        if not text or _looks_like_json(text):
             return ""
         return text
     return ""
@@ -366,17 +386,13 @@ def _synthesize_report(engine, goal, runs, findings, emit):
 def _direct_answer(engine, goal, history_block, emit):
     """Answer a greeting / question / plan request in chat style, with live tokens."""
     prompt = (history_block + "\n\n" if history_block else "") + goal
-    system = build_system_prompt()
-
-    def on_delta(piece):
-        if emit:
-            emit({"type": "agent_delta", "text": piece, "slot": "report"})
-
-    text = engine.stream(system, prompt, on_delta, timeout=300)
+    system = build_system_prompt(runtime_note(engine))
+    flt = _DeltaFilter((lambda piece: emit({"type": "agent_delta", "text": piece, "slot": "report"})) if emit else None)
+    text = engine.stream(system, prompt, flt.feed, timeout=300)
+    flt.finish()
     if not text:
         return ""
-    clean, _actions = _extract_actions(text, set())
-    return clean or ""
+    return visible_reply(text) or ""
 
 
 def run_agent(job_id, job, cfg, session_id, history, goal, known_tools, run_tool,
@@ -398,8 +414,8 @@ def run_agent(job_id, job, cfg, session_id, history, goal, known_tools, run_tool
         tm.log(job_id, text)
 
     def finish(reply, status="completed", provider="", model=""):
-        reply = (reply or "Autopilot finished without a report.").strip()
-        if _looks_like_json(reply):
+        reply = visible_reply(reply or "")
+        if not reply or _looks_like_json(reply):
             reply = _fallback_report(goal, runs, list(job.get("_findings") or []),
                                      "The AI returned an unreadable answer.")
         reply = _append_findings(reply, list(job.get("_findings") or []))
@@ -430,13 +446,16 @@ def run_agent(job_id, job, cfg, session_id, history, goal, known_tools, run_tool
             log("[*] Answering your question directly (no tool run needed)...\n")
             reply = _direct_answer(engine, goal, history_block, emit)
             if not reply:
-                err = getattr(engine, "error", "") or "AI provider did not answer"
-                reply = _offline_reply(err)
-                status = "failed"
+                err = getattr(engine, "error", "") or ""
+                if err:
+                    reply = _offline_reply(err)
+                    status = "failed"
+                else:
+                    reply = "I could not read the AI answer cleanly. Please send your question again."
             finish(reply, status, getattr(engine, "last_provider", ""), getattr(engine, "last_model", ""))
             return
 
-        system = build_agent_prompt()
+        system = build_agent_prompt(runtime_note(engine))
         last_plan_note = ""
 
         step = 0
@@ -472,8 +491,11 @@ def run_agent(job_id, job, cfg, session_id, history, goal, known_tools, run_tool
                     continue
                 plan = normalize_plan(raw_plan, known_tools, clean)
                 if not plan["done"] and not plan["actions"]:
+                    if clean and not _looks_like_json(clean):
+                        plain_text = clean
+                    elif plan["message"] and not _looks_like_json(plan["message"]):
+                        plain_text = plan["message"]
                     plan = None
-                    plain_text = clean if clean and not _looks_like_json(clean) else ""
                     last_note = _EMPTY_PLAN_NOTE
                     continue
                 break
@@ -484,8 +506,9 @@ def run_agent(job_id, job, cfg, session_id, history, goal, known_tools, run_tool
                 break
 
             if plan is None:
-                if plain_text:
-                    final_reply = plain_text
+                plain_clean = visible_reply(plain_text) if plain_text else ""
+                if plain_clean:
+                    final_reply = plain_clean
                 elif runs:
                     note = ""
                     if ai_error:
@@ -493,7 +516,9 @@ def run_agent(job_id, job, cfg, session_id, history, goal, known_tools, run_tool
                     synth = _synthesize_report(engine, goal, runs, list(job.get("_findings") or []), emit)
                     final_reply = synth or _fallback_report(goal, runs, list(job.get("_findings") or []), note)
                 else:
-                    final_reply = _offline_reply(ai_error)
+                    final_reply = (_offline_reply(ai_error) if ai_error else
+                                   "Autopilot could not build a valid plan from the AI reply. "
+                                   "Please send the goal again.")
                     if ai_error:
                         status = "failed"
                 break

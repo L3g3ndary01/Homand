@@ -669,6 +669,15 @@ def assistant_get_session(sid: int):
     session = db.get_chat_session(sid)
     if not session:
         raise HTTPException(404, "Chat session not found")
+    for m in session.get("messages") or []:
+        if m.get("role") == "user":
+            continue
+        raw = str(m.get("content") or "")
+        clean = assistant_mod.visible_reply(raw)
+        if clean:
+            m["content"] = clean
+        elif raw.strip().startswith(("{", "```")):
+            m["content"] = "_This old reply was an internal AI plan and was cleaned up. Please ask again._"
     return session
 
 
@@ -885,7 +894,7 @@ def api_explain_finding(fid: int):
     text = engine.generate(system, prompt, timeout=120)
     if not text:
         raise HTTPException(502, f"AI provider did not answer: {engine.error or 'unknown error'}"[:300])
-    f["ai_explain"] = text.strip()[:14000]
+    f["ai_explain"] = (assistant_mod.visible_reply(text) or text.strip())[:14000]
     db.update_finding_data(fid, f)
     return {"id": fid, "explain": f["ai_explain"],
             "provider": getattr(engine, "last_provider", ""), "model": getattr(engine, "last_model", "")}
